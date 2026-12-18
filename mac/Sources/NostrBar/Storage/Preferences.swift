@@ -32,6 +32,18 @@ struct Preferences {
         defaults.object(forKey: Self.relaysKey) != nil
     }
 
+    static let blossomKey = "blossomServer"
+    var blossomServer: URL? {
+        get {
+            guard defaults.object(forKey: Self.blossomKey) != nil else { return BlossomClient.defaultServerURL }
+            return BlossomClient.serverURL(defaults.string(forKey: Self.blossomKey) ?? "")
+        }
+        set {
+            if let newValue { defaults.set(newValue.absoluteString, forKey: Self.blossomKey) }
+            else { defaults.removeObject(forKey: Self.blossomKey) }
+        }
+    }
+
     // MARK: - Draft
 
     var draftText: String {

@@ -1,0 +1,207 @@
+import CryptoKit
+import Darwin
+import Foundation
+
+protocol ImageUploading: Sendable {
+    func upload(_ image: ImageAttachment, file: URL, server: URL, author: String, keys: KeyManager) async throws -> URL
+}
+
+enum BlossomError: LocalizedError, Equatable {
+    case invalidServer
+    case invalidImage
+    case imageChanged
+    case invalidResponse
+    case uploadRejected(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidServer: "Enter a valid HTTPS Blossom server URL."
+        case .invalidImage: "This image has invalid attachment metadata."
+        case .imageChanged: "The attachment file changed after it was added."
+        case .invalidResponse: "The Blossom server returned invalid image details."
+        case .uploadRejected(let status): "The Blossom server rejected the upload (HTTP \(status))."
+        }
+    }
+}
+
+struct BlossomClient: ImageUploading {
+    typealias Transport = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
+
+    static let defaultServerURL = URL(string: "https://blossom.nostr.build")!
+    private static let maximumDescriptorBytes = 32 * 1024
+    private let send: Transport
+
+    init() {
+        self.init(send: Self.sendUpload)
+    }
+
+    init(send: @escaping Transport) {
+        self.send = send
+    }
+
+    static func serverURL(_ input: String) -> URL? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = httpsComponents(trimmed),
+              let segments = pathSegments(components.percentEncodedPath, allowingTrailingSlash: true) else { return nil }
+        components.scheme = "https"
+        components.host = components.host?.lowercased()
+        components.path = segments.isEmpty ? "" : "/" + segments.joined(separator: "/")
+        if components.port == 443 { components.port = nil }
+        return components.url
+    }
+
+    static func uploadAuthorization(sha256: String, server: URL, author: String, keys: KeyManager) async throws -> String {
+        // URL.host() removes the brackets around IPv6. Use the same host
+        // representation as serverURL so an IPv6 literal is never a domain tag.
+        guard let origin = serverURL(server.absoluteString),
+              let host = URLComponents(url: origin, resolvingAgainstBaseURL: false)?.host else {
+            throw BlossomError.invalidServer
+        }
+        guard validSHA256(sha256) else { throw BlossomError.invalidImage }
+        // BUD-11 server scopes are domain names. IP literals still use short-lived, hash-scoped tokens.
+        let event = try await keys.signBlossomUpload(sha256: sha256, host: isIPAddress(host) ? nil : host, author: author)
+        let token = Data(NostrEventFactory.eventJSON(event).utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return "Nostr \(token)"
+    }
+
+    func upload(_ image: ImageAttachment, file: URL, server: URL, author: String, keys: KeyManager) async throws -> URL {
+        guard let origin = Self.serverURL(server.absoluteString) else { throw BlossomError.invalidServer }
+        guard Self.validImageMetadata(image), file.isFileURL else { throw BlossomError.invalidImage }
+        try Task.checkCancellation()
+
+        let body: Data
+        do {
+            guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw BlossomError.invalidImage
+            }
+            let attachment = try FileHandle(forReadingFrom: file)
+            defer { try? attachment.close() }
+            guard let data = try attachment.read(upToCount: image.byteCount + 1), data.count == image.byteCount,
+                  hexEncode(SHA256.hash(data: data)) == image.sha256 else { throw BlossomError.imageChanged }
+            body = data
+        }
+
+        let endpoint = origin.appending(path: "upload", directoryHint: .notDirectory)
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "PUT"
+        request.httpBody = body
+        request.setValue(image.mimeType, forHTTPHeaderField: "Content-Type")
+        request.setValue(String(body.count), forHTTPHeaderField: "Content-Length")
+        request.setValue(image.sha256, forHTTPHeaderField: "X-SHA-256")
+        request.setValue(
+            try await Self.uploadAuthorization(sha256: image.sha256, server: origin, author: author, keys: keys),
+            forHTTPHeaderField: "Authorization"
+        )
+
+        try Task.checkCancellation()
+        let (data, response) = try await send(request)
+        try Task.checkCancellation()
+        guard response.url == endpoint else { throw BlossomError.invalidResponse }
+        guard response.statusCode == 200 || response.statusCode == 201 else {
+            throw BlossomError.uploadRejected(response.statusCode)
+        }
+        guard data.count <= Self.maximumDescriptorBytes,
+              let descriptor = try? JSONDecoder().decode(BlobDescriptor.self, from: data),
+              descriptor.sha256 == image.sha256, descriptor.size == image.byteCount,
+              descriptor.type == image.mimeType || descriptor.type == "application/octet-stream",
+              descriptor.uploaded > 0,
+              let url = Self.blobURL(descriptor.url, sha256: image.sha256) else { throw BlossomError.invalidResponse }
+        return url
+    }
+
+    static func validImageMetadata(_ image: ImageAttachment) -> Bool {
+        validSHA256(image.sha256) && (1...ImagePreparation.maximumOutputBytes).contains(image.byteCount) &&
+            image.width > 0 && image.height > 0 &&
+            image.mimeType.wholeMatch(of: /image\/[a-z0-9][a-z0-9.+-]*/) != nil
+    }
+
+    static func blobURL(_ input: String, sha256: String) -> URL? {
+        guard validSHA256(sha256), let components = httpsComponents(input),
+              let name = pathSegments(components.percentEncodedPath, allowingTrailingSlash: false)?.last else { return nil }
+        if name == sha256 { return components.url }
+        guard name.hasPrefix("\(sha256).") else { return nil }
+        let fileExtension = name.dropFirst(sha256.count + 1)
+        guard fileExtension.wholeMatch(of: /[A-Za-z0-9]{1,12}/) != nil else { return nil }
+        return components.url
+    }
+
+    private static func pathSegments(_ path: String, allowingTrailingSlash: Bool) -> [Substring]? {
+        if path.isEmpty { return [] }
+        guard path.hasPrefix("/") else { return nil }
+        var remainder = path.dropFirst()
+        if allowingTrailingSlash, remainder.hasSuffix("/") { remainder = remainder.dropLast() }
+        if remainder.isEmpty { return path == "/" && allowingTrailingSlash ? [] : nil }
+
+        let segments = remainder.split(separator: "/", omittingEmptySubsequences: false)
+        guard segments.allSatisfy({ $0 != "." && $0 != ".." && $0.wholeMatch(of: /[A-Za-z0-9._~-]+/) != nil }) else {
+            return nil
+        }
+        return segments
+    }
+
+    private static func validSHA256(_ value: String) -> Bool {
+        value.wholeMatch(of: /[a-f0-9]{64}/) != nil
+    }
+
+    private static func isIPAddress(_ host: String) -> Bool {
+        if host.hasPrefix("["), host.hasSuffix("]") {
+            var address = in6_addr()
+            return inet_pton(AF_INET6, String(host.dropFirst().dropLast()), &address) == 1
+        }
+        var address = in_addr()
+        return inet_pton(AF_INET, host, &address) == 1
+    }
+
+    private static func httpsComponents(_ input: String) -> URLComponents? {
+        guard let url = URL(string: input, encodingInvalidCharacters: false),
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme?.lowercased() == "https",
+              components.user == nil, components.password == nil, components.query == nil, components.fragment == nil,
+              let host = components.host?.lowercased(), host.utf8.count <= 253,
+              components.encodedHost?.lowercased() == host,
+              isIPAddress(host) || host.wholeMatch(of: /(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?/) != nil,
+              components.port.map({ (1...65535).contains($0) }) ?? true else { return nil }
+        return components
+    }
+
+    private static func sendUpload(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForResource = 60
+        let session = URLSession(configuration: configuration, delegate: RejectRedirects(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else { throw BlossomError.invalidResponse }
+        guard http.statusCode == 200 || http.statusCode == 201 else { return (Data(), http) }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < maximumDescriptorBytes else { throw BlossomError.invalidResponse }
+            data.append(byte)
+        }
+        return (data, http)
+    }
+}
+
+private struct BlobDescriptor: Decodable {
+    let url: String
+    let sha256: String
+    let size: Int
+    let type: String
+    let uploaded: Int
+}
+
+private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}

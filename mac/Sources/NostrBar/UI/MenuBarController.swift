@@ -30,6 +30,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     var onCopyLastNoteLink: (() -> Void)?
     var onSettings: (() -> Void)?
 
+    var onReviewUpload: ((ImagePost) -> Void)?
     var onReview: ((PendingNote) -> Void)?
 
     func install() {
@@ -82,7 +83,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     func refreshIcon() {
         let pending = services.unconfirmed.contains { !services.sending.contains($0.id) }
-        let needsAttention = pending || services.recoveryError != nil || services.relays.isEmpty ||
+        let needsAttention = pending || services.imagePosts.contains { !services.uploading.contains($0.id) } || services.recoveryError != nil || services.relays.isEmpty ||
             (services.account != .loading && services.account.publicKey == nil)
         statusItem?.button?.image = Self.icon(allRelaysDown: allRelaysDown || needsAttention)
         statusItem?.button?.toolTip = pending ? "Review unconfirmed notes" : allRelaysDown ? "Relays disconnected" : "NostrBar"
@@ -131,6 +132,16 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
         if let message = services.recoveryError { menu.addItem(.sectionHeader(title: message)) }
+        if !services.uploading.isEmpty {
+            menu.addItem(.sectionHeader(title: "Uploading images · \(services.uploading.count)"))
+        }
+        for post in services.imagePosts.reversed() where !services.uploading.contains(post.id) {
+            let time = post.created.formatted(date: .omitted, time: .standard)
+            let item = NSMenuItem(title: "Unsent image post · \(time)…", action: #selector(reviewUpload(_:)), keyEquivalent: "")
+            item.representedObject = post.id.uuidString
+            item.target = self
+            menu.addItem(item)
+        }
         if !services.sending.isEmpty {
             menu.addItem(.sectionHeader(title: "Sending · \(services.sending.count)"))
         }
@@ -162,6 +173,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             keyEquivalent: "q"
         )
         menu.addItem(quit)
+    }
+
+    @objc private func reviewUpload(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              let post = services.imagePosts.first(where: { $0.id.uuidString == id }) else { return }
+        onReviewUpload?(post)
     }
 
     @objc private func review(_ sender: NSMenuItem) {

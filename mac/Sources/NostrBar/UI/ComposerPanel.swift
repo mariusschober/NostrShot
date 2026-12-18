@@ -1,9 +1,16 @@
 import AppKit
 
 /// Borderless-feeling floating panel that hosts the composer.
-final class ComposerPanel: NSPanel {
+final class ComposerPanel: NSPanel, NSWindowDelegate, NSDraggingDestination {
     /// Called when the panel loses key status (user clicked elsewhere).
     var onResignKey: (() -> Void)?
+    var onImages: (([ImageInput]) -> Void)?
+    private var lastHeight: CGFloat = 0
+    var hasImages = false {
+        didSet {
+            if hasImages != oldValue { fitEditor(contentHeight: lastHeight) }
+        }
+    }
 
     init(content: NSView) {
         super.init(
@@ -33,14 +40,28 @@ final class ComposerPanel: NSPanel {
         tabbingMode = .disallowed
 
         contentView = content
+        delegate = self
+        registerForDraggedTypes([.fileURL] + ImageIntake.pasteTypes)
     }
 
     override var canBecomeKey: Bool { true }
 
+    func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        ImageIntake.canRead(sender.draggingPasteboard) ? .copy : []
+    }
+
+    func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let inputs = ImageIntake.inputs(sender.draggingPasteboard)
+        guard !inputs.isEmpty else { return false }
+        onImages?(inputs)
+        return true
+    }
+
     func fitEditor(contentHeight: CGFloat) {
+        lastHeight = contentHeight
         let compactFrame = frameRect(forContentRect: NSRect(origin: .zero, size: AppConstants.composerSize))
         let target = ComposerGeometry.fittedFrame(
-            for: contentHeight,
+            for: hasImages ? max(68, contentHeight) + 70 : contentHeight,
             currentFrame: frame,
             compactSize: compactFrame.size,
             visibleFrame: (screen ?? NSScreen.main)?.visibleFrame

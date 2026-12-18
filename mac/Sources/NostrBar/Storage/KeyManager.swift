@@ -100,11 +100,35 @@ actor KeyManager {
     /// Builds and signs a fresh kind-1 note. Loads the stored identity on demand
     /// so the composer never waits on Keychain at open time.
     func signNote(content: String, now: Date = Date()) throws -> NostrEvent {
+        try NostrEventFactory.signedNote(content: content, identity: signingIdentity(), now: now)
+    }
+
+    func signImageNote(content: String, images: [ImageAttachment], urls: [URL], author: String) throws -> NostrEvent {
+        try NostrEventFactory.signedImageNote(
+            content: content, images: images, urls: urls, identity: signingIdentity(author: author)
+        )
+    }
+
+    func signBlossomUpload(sha256: String, host: String?, author: String, now: Date = Date()) throws -> NostrEvent {
+        let expiration = Int(now.timeIntervalSince1970) + 300
+        var tags = [["t", "upload"], ["x", sha256], ["expiration", String(expiration)]]
+        if let host { tags.append(["server", host]) }
+        return try NostrEventFactory.signedEvent(
+            kind: 24_242,
+            content: "Upload image",
+            tags: tags,
+            identity: signingIdentity(author: author),
+            now: now.addingTimeInterval(-1)
+        )
+    }
+
+    private func signingIdentity(author: String? = nil) throws -> NostrIdentity {
         if identity == nil {
             loadStoredIdentity()
         }
         guard let identity else { throw KeyError.derivationFailed }
-        return try NostrEventFactory.signedNote(content: content, identity: identity, now: now)
+        if let author, author != identity.publicKeyHex { throw EventError.authorChanged }
+        return identity
     }
 
     private func describe(_ error: KeyError) -> String {

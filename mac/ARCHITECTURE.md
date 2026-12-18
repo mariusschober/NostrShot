@@ -82,3 +82,11 @@ The composer is an `NSPanel` (floating level, joins all spaces, fullscreen-auxil
 ## Development hooks
 
 `NOSTRBAR_DEBUG_COMPOSER=1 build/NostrBar.app/Contents/MacOS/NostrBar` opens the composer at launch (used for automated UI inspection; harmless in production).
+
+## Image delivery in 1.2
+
+The editor passes local files and pasted image bytes through the same serial ImageIO preparation queue. Re-encoding oriented pixels removes original metadata. Each attachment gets its own random local filename. Only references and dimensions enter the draft journal, so text editing never rewrites image data. Startup reconciles the private image directory against successfully decoded draft and upload records.
+
+Publish atomically moves the current draft into an image post before clearing the editor. ImageDelivery uploads at most two images per post at once and reconstructs the original order. BlossomClient sends raw bytes with short-lived kind-24242 authorization scoped to the file hash and, for DNS hosts, the server domain. Only the configured HTTPS server receives the upload. Redirects are refused. Returned URLs may point at a CDN and must include the verified file hash. Only after every file succeeds does KeyManager sign the kind-1 note with imeta tags. One atomic transition moves the finished event into the existing relay outbox, preserving any new draft. The app removes local image files after this transition or explicit draft removal. It never issues a remote deletion request.
+
+An interrupted upload stays recoverable from the menu. A restart does not trigger an upload. Restoring to an empty editor gives the user a chance to change the destination, account, images or text before publishing again. Server preferences are local to the Mac. No private server is built into the application.

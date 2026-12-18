@@ -87,6 +87,7 @@ struct ComposerTextEditor: NSViewRepresentable {
     private static func makeTextView() -> ComposerTextView {
         let view = ComposerTextView()
         view.isRichText = false
+        view.registerForDraggedTypes(view.registeredDraggedTypes + [.fileURL] + ImageIntake.pasteTypes)
         view.allowsUndo = true
         view.usesFontPanel = false
         view.isAutomaticQuoteSubstitutionEnabled = false
@@ -131,6 +132,44 @@ final class Coordinator: NSObject, NSTextViewDelegate {
 final class ComposerTextView: NSTextView {
     var onTextChange: ((String) -> Void)?
     var placeholder = "What's on your mind?"
+
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(paste(_:)), isEditable, ImageIntake.canRead(.general) { return true }
+        return super.validateMenuItem(menuItem)
+    }
+
+    @discardableResult
+    func receiveImages(from board: NSPasteboard) -> Bool {
+        guard isEditable, let panel = window as? ComposerPanel, ImageIntake.canRead(board) else { return false }
+        let inputs = ImageIntake.inputs(board)
+        guard !inputs.isEmpty else { return false }
+        panel.onImages?(inputs)
+        return true
+    }
+
+    override func paste(_ sender: Any?) {
+        if !receiveImages(from: .general) { super.paste(sender) }
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        if isEditable, ImageIntake.canRead(sender.draggingPasteboard) { return .copy }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        if isEditable, ImageIntake.canRead(sender.draggingPasteboard) { return .copy }
+        return super.draggingUpdated(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        if isEditable, ImageIntake.canRead(sender.draggingPasteboard) { return true }
+        return super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        if receiveImages(from: sender.draggingPasteboard) { return true }
+        return super.performDragOperation(sender)
+    }
 
     override func selectAll(_ sender: Any?) {
         // Undoing a replacement must preserve what was typed before ⌘A.

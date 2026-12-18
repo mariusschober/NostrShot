@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         menuBar.install()
+        menuBar.onReviewUpload = { [weak self] in self?.reviewUpload($0) }
         menuBar.onReview = { [weak self] in self?.review($0) }
         services.openSettings = { [weak self] in self?.openSettings() }
         services.onStatusChanged = { [weak self] in self?.menuBar.refreshIcon() }
@@ -127,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard composer.isVisible else { exit(EXIT_FAILURE) }
                 snapshot(content, name: "Composer")
                 await checkEditing(editor)
+                await checkImages()
             }
             composer.hide()
         }
@@ -212,6 +214,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     }
 
+    /// Exercise the actual composer using an isolated pasteboard and generated
+    /// pixels. Smoke mode has no author, never requests upload or signs a note.
+    private func checkImages() async {
+        newPostRequested()
+        guard let editor = composer.editor, let window = editor.window else { exit(EXIT_FAILURE) }
+        if CommandLine.arguments.contains("--check-picker") {
+            try? await Task.sleep(for: .milliseconds(100))
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, characters: "o", charactersIgnoringModifiers: "o",
+                    isARepeat: false, keyCode: 31) else { exit(EXIT_FAILURE) }
+            NSApp.sendEvent(event)
+            let end = ContinuousClock.now + .seconds(4)
+            while window.attachedSheet == nil && ContinuousClock.now < end {
+                try? await Task.sleep(for: .milliseconds(30))
+            }
+            guard let picker = window.attachedSheet as? NSOpenPanel, picker.allowsMultipleSelection,
+                  composer.isVisible else { print("Picker did not open"); exit(EXIT_FAILURE) }
+            picker.cancel(nil)
+            try? await Task.sleep(for: .milliseconds(500))
+            guard composer.isVisible, window.attachedSheet == nil else { exit(EXIT_FAILURE) }
+            print("Passed: ⌘O opens a multi-image picker and Cancel preserves composer")
+        }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for color in [NSColor.systemTeal, NSColor.systemOrange] {
+            let square = NSImage(size: NSSize(width: 80, height: 60))
+            square.lockFocus()
+            color.setFill()
+            NSRect(x: 0, y: 0, width: 80, height: 60).fill()
+            square.unlockFocus()
+            board.clearContents()
+            guard let data = square.tiffRepresentation, board.setData(data, forType: .tiff),
+                  editor.receiveImages(from: board) else { exit(EXIT_FAILURE) }
+        }
+        let deadline = ContinuousClock.now + .seconds(4)
+        while composer.preparing && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        try? await Task.sleep(for: .milliseconds(180))
+        guard composer.images.count == 2, window.frame.height >= 210,
+              let content = window.contentView else { print("Image preview failed"); exit(EXIT_FAILURE) }
+        snapshot(content, name: "Images")
+        for item in composer.images { composer.removeImage(item) }
+        try? await Task.sleep(for: .milliseconds(120))
+        guard composer.images.isEmpty, window.frame.height == AppConstants.composerSize.height,
+              services.imagePosts.isEmpty else { exit(EXIT_FAILURE) }
+        print("Passed: local image paste, preview, removal and compact sizing")
+        composer.hide()
+    }
+
     /// Optional test captures contain only the app’s isolated sample windows.
     private func snapshot(_ content: NSView, name: String) {
         guard let directory = ProcessInfo.processInfo.environment["NOSTRBAR_SMOKE_OUTPUT"],
@@ -275,6 +328,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         setupWindow?.show()
+    }
+
+    private func reviewUpload(_ post: ImagePost) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = services.uploadFailures[post.id] ?? "Image post interrupted"
+        let available = composer.canRestoreImages
+        let summary = "\(post.images.count) image(s) · \(post.server.absoluteString)\n" +
+            String(post.caption.prefix(140))
+        let guidance = available
+            ? "Restore to review and publish using your current account, host and relays."
+            : "Finish your current draft before restoring this post."
+        alert.informativeText = summary + "\n\n" + guidance + " Some images may already be public."
+        alert.addButton(withTitle: "Close")
+        alert.addButton(withTitle: "Restore Draft").isEnabled = available
+        alert.addButton(withTitle: "Discard…")
+        switch alert.runModal() {
+        case .alertSecondButtonReturn: composer.recover(post, discard: false)
+        case .alertThirdButtonReturn:
+            let confirm = NSAlert()
+            confirm.messageText = "Discard this unsent draft and its local images?"
+            confirm.informativeText = "Uploaded files will remain on the server."
+            confirm.addButton(withTitle: "Cancel")
+            confirm.addButton(withTitle: "Discard")
+            if confirm.runModal() == .alertSecondButtonReturn { composer.recover(post, discard: true) }
+        default: break
+        }
     }
 
     private func review(_ note: PendingNote) {

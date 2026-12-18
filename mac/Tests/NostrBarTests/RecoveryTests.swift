@@ -49,13 +49,13 @@ struct RecoveryTests {
     private let preferences = Preferences(defaults: UserDefaults(suiteName: UUID().uuidString)!)
     private let history = OSAllocatedUnfairLock(initialState: [String]())
 
-    private func service(accept: Bool) async -> AppServices {
+    private func service(accept: Bool, uploader: any ImageUploading = BlossomClient()) async -> AppServices {
         var prefs = preferences
         prefs.playSound = false
         prefs.relayURLs = [relay]
         let pool = RelayPool { [history] _, open, _ in ReplyRelay(open: open, history: history, accept: accept) }
         let services = AppServices(preferences: prefs, keyManager: KeyManager(keychain: TestIdentity()),
-                                   relayPool: pool, file: file)
+                                   relayPool: pool, file: file, uploader: uploader)
         await services.reloadAccount()
         return services
     }
@@ -264,5 +264,152 @@ struct RecoveryTests {
         #expect(services.lastPublishedEvent?.content == "timing sample")
         #expect(history.withLock { $0.count } == 1)
         await services.relayPool.shutdownAll()
+    }
+}
+
+private actor ImageHostFixture: ImageUploading {
+    var requests: [(URL, String)] = []
+    let fail: Bool
+    init(fail: Bool = false) { self.fail = fail }
+
+    func upload(_ image: ImageAttachment, file: URL, server: URL, author: String, keys: KeyManager) async throws -> URL {
+        guard try Data(contentsOf: file).count == image.byteCount else { throw BlossomError.imageChanged }
+        requests.append((server, image.sha256))
+        if image.width == 80 { try await Task.sleep(for: .milliseconds(90)) }
+        if fail { throw BlossomError.uploadRejected(413) }
+        return server.appending(path: image.sha256 + ".png")
+    }
+}
+
+extension RecoveryTests {
+    @Test func imageOnlyAndCaptionedPostsSurviveConcurrentEditing() async throws {
+        _ = NSApplication.shared
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let host = ImageHostFixture()
+        let services = await service(accept: true, uploader: host)
+        let custom = try #require(BlossomClient.serverURL("https://images.example.test:8443/media"))
+        services.configureBlossom(custom)
+        #expect(preferences.blossomServer == custom)
+        let composer = ComposerController(services: services)
+        let inputs = try [80, 120].map { ImageInput.data(try ImagePreparationTests().fixture(width: $0, height: 60, type: .png)) }
+        composer.attach(inputs)
+        composer.publish()
+        #expect(services.uploading.isEmpty)
+        try await waitFor { !composer.preparing }
+        #expect(await host.requests.isEmpty)
+        let items = composer.images
+        try #require(items.count == 2)
+        composer.publish()
+        #expect(composer.images.isEmpty)
+        #expect(services.imagePosts.count == 1)
+        services.configureBlossom(BlossomClient.defaultServerURL)
+        #expect(services.blossomServer == custom)
+        composer.text = "a separate thought"
+        composer.flushDraftSave()
+        try await waitFor { services.uploading.isEmpty && services.sending.isEmpty }
+        let first = try #require(services.lastPublishedEvent)
+        let urls = items.map { custom.appending(path: $0.image.sha256 + ".png").absoluteString }
+        #expect(first.content == urls.joined(separator: "\n"))
+        #expect(first.tags.map { $0[1] } == urls.map { "url " + $0 })
+        #expect(NostrEventFactory.internallyValid(first))
+        #expect(services.notes.state.draft == "a separate thought")
+        #expect(services.imagePosts.isEmpty)
+        #expect(items.allSatisfy { !FileManager.default.fileExists(atPath: services.notes.files.file($0).path) })
+        #expect(await host.requests.map { $0.0 } == [custom, custom])
+        composer.attach([inputs[1]])
+        try await waitFor { !composer.preparing }
+        composer.publish()
+        try await waitFor { services.uploading.isEmpty && services.sending.isEmpty }
+        #expect(services.lastPublishedEvent?.content == "a separate thought\n\n" + urls[1])
+        #expect(history.withLock { $0.count } == 2)
+        await services.relayPool.shutdownAll()
+    }
+
+    @Test func uploadFailureRestoresOnlyOnRequestAndNeverSendsTextAlone() async throws {
+        _ = NSApplication.shared
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let host = ImageHostFixture(fail: true)
+        let services = await service(accept: false, uploader: host)
+        let composer = ComposerController(services: services)
+        composer.text = "my caption"
+        let bytes = try ImagePreparationTests().fixture(width: 80, height: 60, type: .png)
+        composer.attach([.data(bytes), .data(bytes)])
+        try await waitFor { !composer.preparing }
+        try #require(composer.images.count == 1)
+        composer.publish()
+        try await waitFor { services.uploading.isEmpty }
+        let post = try #require(services.imagePosts.first)
+        #expect(services.uploadFailures[post.id]?.contains("413") == true)
+        #expect(history.withLock { $0.isEmpty })
+        let restarted = await service(accept: true, uploader: host)
+        #expect(restarted.imagePosts == [post])
+        #expect(await host.requests.count == 1)
+        let editor = ComposerController(services: restarted)
+        editor.text = "newer"
+        editor.recover(post, discard: false)
+        #expect(editor.text == "newer")
+        #expect(restarted.imagePosts.count == 1)
+        editor.text = ""
+        editor.recover(post, discard: false)
+        #expect(editor.text == "my caption")
+        #expect(editor.images == post.images)
+        #expect(restarted.imagePosts.isEmpty)
+        editor.hide()
+        let image = try #require(post.images.first)
+        editor.removeImage(image)
+        #expect(!FileManager.default.fileExists(atPath: restarted.notes.files.file(image).path))
+        #expect(await host.requests.count == 1)
+        #expect(history.withLock { $0.isEmpty })
+        await services.relayPool.shutdownAll()
+        await restarted.relayPool.shutdownAll()
+    }
+
+    @Test func oldDraftAndImageFilesRoundTripWithoutOriginals() async throws {
+        _ = NSApplication.shared
+        let folder = file.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(#"{"draft":"prior text","cursor":3,"pending":[]}"#.utf8).write(to: file)
+        let host = ImageHostFixture()
+        let services = await service(accept: true, uploader: host)
+        let composer = ComposerController(services: services)
+        #expect(composer.text == "prior text")
+        let original = folder.appending(path: "source.png")
+        try ImagePreparationTests().fixture(width: 100, height: 60, type: .png).write(to: original)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.writeObjects([original as NSURL])
+        composer.attach(ImageIntake.inputs(board))
+        try await waitFor { !composer.preparing }
+        try FileManager.default.removeItem(at: original)
+        let draft = NoteStore(file: file, legacy: preferences)
+        let item = try #require(draft.state.images?.first)
+        #expect(draft.state.draft == "prior text")
+        #expect(try Data(contentsOf: draft.files.file(item)).count == item.image.byteCount)
+        #expect(NSImage(contentsOf: draft.files.preview(item)) != nil)
+        #expect(await host.requests.isEmpty)
+        #expect(!String(decoding: try Data(contentsOf: file), as: UTF8.self).contains("source.png"))
+        await services.relayPool.shutdownAll()
+    }
+
+    @Test func relayRetryDoesNotUploadAgain() async throws {
+        _ = NSApplication.shared
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let host = ImageHostFixture()
+        let services = await service(accept: false, uploader: host)
+        let composer = ComposerController(services: services)
+        composer.attach([.data(try ImagePreparationTests().fixture(width: 34, height: 60, type: .png))])
+        try await waitFor { !composer.preparing }
+        composer.publish()
+        try await waitFor { services.uploading.isEmpty && services.sending.isEmpty }
+        let failed = try #require(services.unconfirmed.first)
+        let retry = await service(accept: true, uploader: host)
+        retry.resend(failed)
+        try await waitFor { retry.sending.isEmpty }
+        #expect(retry.lastPublishedEvent == failed.event)
+        #expect(await host.requests.count == 1)
+        #expect(history.withLock { $0.count } == 2)
+        await services.relayPool.shutdownAll()
+        await retry.relayPool.shutdownAll()
     }
 }

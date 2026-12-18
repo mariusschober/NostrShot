@@ -43,7 +43,7 @@ struct SetupView: View {
                         .disabled(keyInput.isEmpty || busy)
                 } else {
                     Button(mode == .initial ? "Use Account" : "Replace Key") { commit() }
-                        .disabled(busy || services.signing || !services.sending.isEmpty || services.replacingKey)
+                        .disabled(busy || services.changingIdentityBlocked || services.replacingKey)
                 }
             }
         }
@@ -63,7 +63,7 @@ struct SetupView: View {
     }
 
     private func commit() {
-        guard !busy, !services.signing, services.sending.isEmpty, !services.replacingKey else { return }
+        guard !busy, !services.changingIdentityBlocked, !services.replacingKey else { return }
         busy = true
         services.replacingKey = true
         Task {

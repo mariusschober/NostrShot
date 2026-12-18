@@ -8,6 +8,12 @@ final class AppServices: ObservableObject {
     let relayPool: RelayPool
     let networkMonitor = NetworkMonitor()
     let notes: NoteStore
+    let uploader: any ImageUploading
+    @Published var blossomServer: URL?
+    @Published var imagePosts: [ImagePost]
+    @Published var uploading: Set<UUID> = []
+    var uploadFailures: [UUID: String] = [:]
+    var changingIdentityBlocked: Bool { signing || !sending.isEmpty || !uploading.isEmpty }
     @Published var account: KeyManager.Account = .loading
     @Published var replacingKey = false
     @Published var relays: [URL]
@@ -30,11 +36,15 @@ final class AppServices: ObservableObject {
     private var reconciliation: Task<Void, Never>?
 
     init(preferences: Preferences = Preferences(), keyManager: KeyManager = KeyManager(),
-         relayPool: RelayPool = RelayPool(), file: URL? = NoteStore.defaultURL) {
+         relayPool: RelayPool = RelayPool(), file: URL? = NoteStore.defaultURL,
+         uploader: any ImageUploading = BlossomClient()) {
         self.preferences = preferences
         self.keyManager = keyManager
         self.relayPool = relayPool
         notes = NoteStore(file: file, legacy: preferences)
+        self.uploader = uploader
+        blossomServer = preferences.blossomServer
+        imagePosts = notes.state.uploads ?? []
         unconfirmed = notes.state.pending
         relays = preferences.relayURLs
         if notes.unreadable { recoveryError = "Can’t read saved notes. Original file preserved." }

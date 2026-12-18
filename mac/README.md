@@ -7,6 +7,8 @@ Press **⌃⌥N**, type a note and press **⌘Return** to publish. Click the men
 | ⌃⌥N | Open the composer on the active screen |
 | ⌃⌥⇧N | Insert the selected text from the frontmost app at the saved caret or selection |
 | ⌃⌥D | Start or stop on-device dictation |
+| ⌘O | Choose one or more images |
+| ⌘V | Paste a screenshot, image, Finder selection or text |
 | ⌘Return | Sign and publish to the configured relays |
 | Esc | Stop dictation and keep the draft |
 
@@ -24,9 +26,17 @@ Enter an nsec or 64-character hexadecimal private key and review the public iden
 
 Settings lists the actual relay destinations. Removing the last disables publishing until you add a relay or explicitly restore defaults. WSS paths are case sensitive. Addresses with credentials, query strings or fragments are rejected.
 
+## Image posts
+
+Paste, drop into the composer, click the photo button or press **⌘O**. Add up to eight distinct still images, optionally type a caption, and press **⌘Return**. Use the × on a thumbnail to remove it. NostrBar accepts PNG, JPEG, HEIC, HEIF and TIFF up to 50 MiB and 100 megapixels per input. It applies orientation, strips source metadata including GPS, and prepares PNG or JPEG files locally with a maximum long edge of 2560 pixels and maximum size of 20 MiB.
+
+**Settings → Image hosting · Blossom** controls where the public files are uploaded. The default is [nostr.build](https://blossom.nostr.build/). To self-host, enter the HTTPS base URL of your Blossom server and click **Save**. Ports and path prefixes are supported, for example `https://media.example.com:8443/blossom`. The app appends `/upload`. Use a valid TLS certificate. **Reset** selects the public default. The separate WSS relay list controls delivery of the note. There is no automatic backup host.
+
+Review the host shown in the composer before publishing. Until Publish, images stay local. Once an upload starts, files may become public even if delivery fails. NostrBar never requests removal of an uploaded file. If an upload is interrupted, right-click the menu-bar icon and choose **Unsent image post → Restore Draft** when your current draft is empty. Review your active account, host and relays before publishing again. Already uploaded images may be submitted again on this explicit retry.
+
 ## Delivery and recovery
 
-NostrBar saves the signed event and original relay list locally before clearing the editor. The first affirmative relay response confirms acceptance by that relay. Open the menu to see the author, acceptance count and last accepted note link. A timeout leaves delivery uncertain.
+Text posts are signed before the editor clears. Image posts first save a local upload record with the caption, image references, author, server and destinations. Prepared files and thumbnails live under `~/Library/Application Support/com.nostrbar.app/Images/`. When all uploads succeed, NostrBar signs a kind-1 note with the URLs and [NIP-92 metadata](https://github.com/nostr-protocol/nips/blob/master/92.md). It saves that event before releasing the local image copies. A relay retry reuses this signed note without uploading again. The first affirmative relay response confirms acceptance by that relay. Open the menu to see the author, acceptance count and last accepted note link. A timeout leaves delivery uncertain.
 
 Select an unconfirmed note in the menu to inspect its contents, author and destinations. You can copy its text, discard its local copy or explicitly resend the same event. Resending requires its original account and all original destinations. Added destinations never receive that retry. Restarting never automatically sends a recovered note.
 
@@ -44,6 +54,8 @@ open build/NostrBar.app
 ```
 
 Unit tests use simulated relay transports, speech fixtures and disposable Keychain entries. The packaged check opens Settings twice via its menu action and checks that all three shortcut controls load. It then measures focus on repeated opens. A separate opt-in live test publishes a real public event and is excluded above.
+
+The image smoke check uses an isolated clipboard and generated pixels. For a metadata-only [BUD-06](https://github.com/hzrd149/blossom/blob/master/buds/06.md) probe against the public default, run `NOSTRBAR_PREFLIGHT=1 swift test -c release --filter BlossomPreflightTests`. This sends a signed HEAD request with a disposable identity and a random digest. A successful preflight cannot establish that a real upload will succeed.
 
 The build embeds pinned shortcut resources, the Git revision, source digest and toolchain. Keep the matching dSYM from `build/symbols/<UUID>/`. Local signing defaults to ad hoc. Set `NOSTRBAR_SIGN_IDENTITY` to an authorized signing certificate for consistent identity across builds. The DMG script packages the app. Broad distribution requires separate signing and notarization.
 

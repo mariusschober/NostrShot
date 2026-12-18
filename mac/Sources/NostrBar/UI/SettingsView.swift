@@ -6,6 +6,7 @@ struct SettingsView: View {
     @ObservedObject var services: AppServices
     @State private var showingKey = false
     @State private var address = ""
+    @State private var host: String
     @State private var relayError: String?
     @State private var loginError: String?
     @State private var login = LaunchAtLogin.isEnabled
@@ -14,6 +15,7 @@ struct SettingsView: View {
 
     init(services: AppServices) {
         self.services = services
+        _host = State(initialValue: services.blossomServer?.absoluteString ?? "")
         _sound = State(initialValue: services.preferences.playSound)
     }
 
@@ -28,7 +30,7 @@ struct SettingsView: View {
                     switch services.account {
                     case .ready, .missing:
                         Button(services.account == .missing ? "Add Account…" : "Replace Private Key…") { showingKey = true }
-                            .disabled(services.signing || !services.sending.isEmpty)
+                            .disabled(services.changingIdentityBlocked)
                     case .loading: ProgressView().controlSize(.small)
                     default:
                         Button("Retry Access") { Task { await services.reloadAccount() } }
@@ -41,6 +43,32 @@ struct SettingsView: View {
                 KeyboardShortcuts.Recorder("Dictate", name: .startDictation)
                 Text("Capture Selection requests Accessibility access on first use.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Image hosting · Blossom") {
+                HStack {
+                    TextField("Blossom server", text: $host, prompt: Text("https://media.example.com"))
+                        .labelsHidden().textFieldStyle(.roundedBorder)
+                        .onSubmit(saveHost)
+                    Button("Save", action: saveHost)
+                        .disabled(BlossomClient.serverURL(host) == nil || host == services.blossomServer?.absoluteString)
+                    Button("Reset") {
+                        host = BlossomClient.defaultServerURL.absoluteString
+                        saveHost()
+                    }
+                    .help("Use " + BlossomClient.defaultServerURL.absoluteString)
+                }
+                .disabled(!services.uploading.isEmpty)
+                if BlossomClient.serverURL(host) == nil {
+                    Text("Enter an HTTPS server URL without credentials, query or fragment.")
+                        .font(.caption).foregroundStyle(.red)
+                }
+                if host != services.blossomServer?.absoluteString {
+                    Text("Unsaved. Active server is " + (services.blossomServer?.absoluteString ?? "unset"))
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Images stay local until Publish. Uploaded files may remain public even if the note fails.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             Section("Relays") {
                 if services.relays.isEmpty {
@@ -110,6 +138,12 @@ struct SettingsView: View {
                 ? "Approve NostrBar in System Settings → Login Items." : nil
         } catch { loginError = "Couldn’t update the login item." }
         login = LaunchAtLogin.isEnabled
+    }
+
+    private func saveHost() {
+        guard let value = BlossomClient.serverURL(host), services.uploading.isEmpty else { return }
+        services.configureBlossom(value)
+        host = value.absoluteString
     }
 
     private func add() {

@@ -27,6 +27,11 @@ final class ComposerController: NSObject, ObservableObject {
     private var beforeSpeech: Edit?
     weak var editor: ComposerTextView?
 
+    static let imageLimit = 8
+    @Published private(set) var images: [LocalImage]
+    @Published private(set) var preparing = false
+    private var queue: [ImageInput] = []
+    private var choosing = false
     let services: AppServices
     private let panel: ComposerPanel
     private var keyMonitor: Any?
@@ -45,6 +50,7 @@ final class ComposerController: NSObject, ObservableObject {
     init(services: AppServices, dictation: DictationController = DictationController()) {
         self.dictation = dictation
         self.services = services
+        images = services.notes.state.images ?? []
         text = services.notes.state.draft
         selection.location = max(0, min(services.notes.state.cursor, services.notes.state.draft.utf16.count))
         requestedSelection = selection
@@ -55,6 +61,8 @@ final class ComposerController: NSObject, ObservableObject {
         hosting.frame = NSRect(origin: .zero, size: AppConstants.composerSize)
         panel.contentView = hosting
         panel.setContentSize(AppConstants.composerSize)
+        panel.hasImages = !images.isEmpty
+        panel.onImages = { [weak self] in self?.attach($0) }
         panel.onResignKey = { [weak self] in self?.handleResignKey() }
     }
 
@@ -130,7 +138,7 @@ final class ComposerController: NSObject, ObservableObject {
     }
 
     private func handleResignKey() {
-        guard !isClosing else { return }
+        guard !isClosing, !choosing else { return }
         hide()
     }
 
@@ -166,11 +174,11 @@ final class ComposerController: NSObject, ObservableObject {
     // MARK: - Publishing
 
     func publish() {
-        guard !services.signing, !services.replacingKey else { return }
+        guard !services.signing, !services.replacingKey, !preparing, !choosing else { return }
         stopDictation()
         let original = text
         let body = original.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty else { return }
+        guard !body.isEmpty || !images.isEmpty else { return }
         let targets = services.relays
         guard !targets.isEmpty else { return }
         guard let author = services.account.publicKey, !author.isEmpty else {
@@ -182,6 +190,24 @@ final class ComposerController: NSObject, ObservableObject {
         // this draft atomically so a crash on either side leaves a recovery copy.
         if services.notes.state.draft != original { flushDraftSave() }
         guard !services.notes.unreadable, services.notes.state.draft == original else { return }
+        if !images.isEmpty {
+            guard NostrEventFactory.validImageCaption(original) else {
+                phase = .message("Remove control characters from the caption.")
+                return
+            }
+            guard let server = services.blossomServer else {
+                phase = .message("Set a valid Blossom server in Settings.")
+                return
+            }
+            let post = ImagePost(id: UUID(), caption: original, images: images, author: author,
+                                 server: server, destinations: targets, created: Date())
+            do {
+                try services.notes.stage(post)
+                clearEditor()
+                services.startUpload(post)
+            } catch { phase = .message("Couldn’t save images. Nothing was sent.") }
+            return
+        }
         services.signing = true
         Task {
             defer { services.signing = false }
@@ -194,13 +220,7 @@ final class ComposerController: NSObject, ObservableObject {
                 }
                 let note = PendingNote(event: event, destinations: targets)
                 try services.notes.enqueue(note)
-                selection = NSRange(location: 0, length: 0)
-                requestedSelection = selection
-                editor?.breakUndoCoalescing()
-                panel.undoManager?.removeAllActions()
-                text = ""
-                phase = .idle
-                hide()
+                clearEditor()
                 services.deliver(note)
             } catch NoteStore.Failure.duplicate {
                 phase = .message("This note is already awaiting confirmation.")
@@ -208,6 +228,110 @@ final class ComposerController: NSObject, ObservableObject {
                 phase = .message("Couldn’t sign or save. Nothing was sent.")
             }
         }
+    }
+
+    private func clearEditor() {
+        selection = NSRange(location: 0, length: 0)
+        requestedSelection = selection
+        editor?.breakUndoCoalescing()
+        panel.undoManager?.removeAllActions()
+        text = ""
+        images = []
+        panel.hasImages = false
+        phase = .idle
+        hide()
+    }
+
+    // MARK: - Images
+
+    func chooseImages() {
+        guard !choosing, !services.signing, !services.notes.unreadable else { return }
+        stopDictation()
+        choosing = true
+        let picker = NSOpenPanel()
+        picker.allowedContentTypes = ImageIntake.types
+        picker.allowsMultipleSelection = true
+        picker.canChooseDirectories = false
+        picker.prompt = "Attach"
+        picker.beginSheetModal(for: panel) { [weak self] result in
+            guard let self else { return }
+            self.choosing = false
+            if result == .OK { self.attach(picker.urls.map(ImageInput.file)) }
+            self.panel.makeFirstResponder(self.editor)
+        }
+    }
+
+    func attach(_ inputs: [ImageInput]) {
+        guard !inputs.isEmpty, !services.signing, !services.notes.unreadable else { return }
+        guard images.count + queue.count + inputs.count <= Self.imageLimit else {
+            phase = .message("Attach up to eight images at a time.")
+            return
+        }
+        stopDictation()
+        queue.append(contentsOf: inputs)
+        guard !preparing else { return }
+        preparing = true
+        phase = .idle
+        let files = services.notes.files
+        Task {
+            defer { preparing = false }
+            while let input = queue.first {
+                do {
+                    let local = try await Task.detached(priority: .userInitiated) {
+                        try files.store(ImagePreparation.prepare(input))
+                    }.value
+                    if images.contains(where: { $0.image.id == local.image.id }) {
+                        files.remove([local])
+                        phase = .message("Image already attached.")
+                    } else {
+                        do { try updateImages(images + [local]) }
+                        catch { files.remove([local]); throw error }
+                    }
+                } catch {
+                    phase = .message((error as? ImagePreparation.Failure)?.errorDescription ?? "Couldn’t save the image.")
+                }
+                queue.removeFirst()
+            }
+        }
+    }
+
+    private func updateImages(_ value: [LocalImage]) throws {
+        try services.notes.setImages(value)
+        images = value
+        panel.hasImages = !images.isEmpty
+    }
+
+    func removeImage(_ item: LocalImage) {
+        guard !services.signing, images.contains(item) else { return }
+        do {
+            try updateImages(images.filter { $0.id != item.id })
+            services.notes.files.remove([item])
+            phase = .idle
+            panel.makeFirstResponder(editor)
+        } catch { phase = .message("Couldn’t update the draft.") }
+    }
+
+    var canRestoreImages: Bool {
+        text.isEmpty && images.isEmpty && !preparing && !choosing && !isListening && !services.signing
+    }
+
+    func recover(_ post: ImagePost, discard: Bool) {
+        guard !services.uploading.contains(post.id), discard || canRestoreImages else { return }
+        do {
+            if !discard { flushDraftSave() }
+            try services.notes.finish(post, restore: !discard)
+            services.imagePosts = services.notes.state.uploads ?? []
+            services.uploadFailures[post.id] = nil
+            services.onStatusChanged?()
+            if !discard {
+                panel.undoManager?.removeAllActions()
+                text = post.caption
+                selection = NSRange(location: text.utf16.count, length: 0)
+                images = post.images
+                panel.hasImages = true
+                showOrFocus()
+            }
+        } catch { services.recoveryError = "Couldn’t update the saved image post." }
     }
 
     // MARK: - Dictation
@@ -275,6 +399,11 @@ final class ComposerController: NSObject, ObservableObject {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.shift, .capsLock])
         // Let the input method finish composing before interpreting Return or Escape.
         if editor?.hasMarkedText() == true { return event }
+        if modifiers == [.command], !event.modifierFlags.contains(.shift),
+           event.charactersIgnoringModifiers?.lowercased() == "o" {
+            chooseImages()
+            return nil
+        }
         if event.keyCode == 36, modifiers == [.command], !event.modifierFlags.contains(.shift) { // ⌘Return
             publish()
             return nil

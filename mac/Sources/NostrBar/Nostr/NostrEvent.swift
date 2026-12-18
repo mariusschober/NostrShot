@@ -12,20 +12,70 @@ struct NostrEvent: Codable, Equatable, Sendable {
     var signature: String
 }
 
-enum EventError: Error {
+enum EventError: LocalizedError, Equatable {
     case signingFailed
     case invalidKeyMaterial
+    case authorChanged
+    case invalidImageAttachment
+    case invalidImageCaption
+
+    var errorDescription: String? {
+        switch self {
+        case .signingFailed: "The Nostr event could not be signed."
+        case .invalidKeyMaterial: "The private key could not be used."
+        case .authorChanged: "The active account changed while publishing."
+        case .invalidImageAttachment: "An attachment is missing valid image details."
+        case .invalidImageCaption: "The caption contains an unsupported control character."
+        }
+    }
 }
 
 enum NostrEventFactory {
     /// Builds and signs a plain text note (kind 1) from `content`.
     static func signedNote(content: String, identity: NostrIdentity, now: Date = Date()) throws -> NostrEvent {
+        try signedEvent(kind: 1, content: content, tags: [], identity: identity, now: now)
+    }
+
+    static func validImageCaption(_ content: String) -> Bool {
+        !content.unicodeScalars.contains { $0.value < 32 && !"\u{8}\t\n\u{c}\r".unicodeScalars.contains($0) }
+    }
+
+    static func signedImageNote(
+        content: String, images: [ImageAttachment], urls: [URL], identity: NostrIdentity, now: Date = Date()
+    ) throws -> NostrEvent {
+        guard !images.isEmpty, images.count == urls.count else { throw EventError.invalidImageAttachment }
+        guard validImageCaption(content) else {
+            throw EventError.invalidImageCaption
+        }
+
+        var imageURLs: [String] = []
+        var tags: [[String]] = []
+        var seenURLs = Set<URL>()
+        for (image, url) in zip(images, urls) {
+            guard BlossomClient.validImageMetadata(image),
+                  BlossomClient.blobURL(url.absoluteString, sha256: image.sha256) != nil else {
+                throw EventError.invalidImageAttachment
+            }
+            guard seenURLs.insert(url).inserted else { continue }
+            imageURLs.append(url.absoluteString)
+            tags.append([
+                "imeta", "url \(url.absoluteString)", "m \(image.mimeType)", "x \(image.sha256)",
+                "dim \(image.width)x\(image.height)", "size \(image.byteCount)",
+            ])
+        }
+
+        let links = imageURLs.joined(separator: "\n")
+        let body = content.isEmpty ? links : content + "\n\n" + links
+        return try signedEvent(kind: 1, content: body, tags: tags, identity: identity, now: now)
+    }
+
+    static func signedEvent(kind: Int, content: String, tags: [[String]], identity: NostrIdentity, now: Date) throws -> NostrEvent {
         let event = NostrEvent(
             id: "",
             pubkey: identity.publicKeyHex,
             createdAt: Int(now.timeIntervalSince1970),
-            kind: 1,
-            tags: [],
+            kind: kind,
+            tags: tags,
             content: content,
             signature: ""
         )
