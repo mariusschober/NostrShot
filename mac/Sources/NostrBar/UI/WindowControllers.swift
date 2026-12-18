@@ -6,9 +6,9 @@ import SwiftUI
 final class SettingsWindowController {
     let window: NSWindow
 
-    init(services: AppServices, onRelaysChanged: @escaping () -> Void) {
+    init(services: AppServices) {
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 420),
+            contentRect: NSRect(x: 0, y: 0, width: 500, height: 560),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -16,7 +16,7 @@ final class SettingsWindowController {
         window.title = "\(AppConstants.productName) Settings"
         window.isReleasedWhenClosed = false
         window.center()
-        window.contentView = NSHostingView(rootView: SettingsView(services: services, onRelaysChanged: onRelaysChanged))
+        window.contentView = NSHostingView(rootView: SettingsView(services: services))
     }
 
     func show() {
@@ -29,9 +29,9 @@ final class SettingsWindowController {
 final class SetupWindowController {
     let window: NSWindow
 
-    init(keyManager: KeyManager, mode: SetupView.Mode, onDone: @escaping () -> Void) {
+    init(services: AppServices, mode: SetupView.Mode, onDone: @escaping () -> Void) {
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 380, height: 220),
+            contentRect: NSRect(x: 0, y: 0, width: 410, height: 280),
             styleMask: [.titled],
             backing: .buffered,
             defer: false
@@ -39,7 +39,7 @@ final class SetupWindowController {
         window.title = "Welcome to \(AppConstants.productName)"
         window.isReleasedWhenClosed = false
         window.center()
-        window.contentView = NSHostingView(rootView: SetupView(mode: mode, keyManager: keyManager, onDone: onDone))
+        window.contentView = NSHostingView(rootView: SetupView(mode: mode, services: services, onDone: onDone))
     }
 
     func show() {

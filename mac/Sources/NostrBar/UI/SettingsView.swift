@@ -1,173 +1,125 @@
 import KeyboardShortcuts
 import SwiftUI
+import ServiceManagement
 
-/// The complete (small) settings surface: account, shortcut, relays, general.
 struct SettingsView: View {
-    @StateObject private var model: SettingsModel
-    @State private var showingReplaceKey = false
+    @ObservedObject var services: AppServices
+    @State private var showingKey = false
+    @State private var address = ""
+    @State private var relayError: String?
+    @State private var loginError: String?
+    @State private var login = LaunchAtLogin.isEnabled
+    @State private var states: [URL: RelayState] = [:]
+    @State private var sound: Bool
 
-    init(services: AppServices, onRelaysChanged: @escaping () -> Void) {
-        _model = StateObject(wrappedValue: SettingsModel(services: services, onRelaysChanged: onRelaysChanged))
+    init(services: AppServices) {
+        self.services = services
+        _sound = State(initialValue: services.preferences.playSound)
     }
 
     var body: some View {
         Form {
             Section("Account") {
                 HStack {
-                    Text(model.npubDisplay)
+                    Text(services.account.label)
                         .font(.system(.body, design: .monospaced))
                         .textSelection(.enabled)
                     Spacer()
-                    Button("Replace Private Key…") { showingReplaceKey = true }
+                    switch services.account {
+                    case .ready, .missing:
+                        Button(services.account == .missing ? "Add Account…" : "Replace Private Key…") { showingKey = true }
+                            .disabled(services.signing || !services.sending.isEmpty)
+                    case .loading: ProgressView().controlSize(.small)
+                    default:
+                        Button("Retry Access") { Task { await services.reloadAccount() } }
+                    }
                 }
             }
-
             Section("Shortcuts") {
                 KeyboardShortcuts.Recorder("New Post", name: .newPost)
                 KeyboardShortcuts.Recorder("Capture Selection", name: .captureSelection)
                 KeyboardShortcuts.Recorder("Dictate", name: .startDictation)
-                Text("Capture Selection needs the Accessibility permission; press its shortcut once to grant it.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("Capture Selection requests Accessibility access on first use.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-
             Section("Relays") {
-                ForEach(model.relays, id: \.absoluteString) { url in
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(model.relayStates[url] == .connected ? Color.green : Color.secondary.opacity(0.4))
-                            .frame(width: 7, height: 7)
-                            .help(model.relayStates[url] == .connected ? "Connected" : "Not connected")
-                        Text(url.absoluteString)
-                            .font(.system(.callout, design: .monospaced))
-                            .lineLimit(1)
+                if services.relays.isEmpty {
+                    HStack {
+                        Text("Publishing is off.").foregroundStyle(.secondary)
                         Spacer()
-                        Button {
-                            model.remove(url)
-                        } label: {
-                            Image(systemName: "minus.circle")
-                                .foregroundStyle(.secondary)
+                        Button("Restore Defaults") {
+                            services.setDestinations(AppConstants.defaultRelays.compactMap(RelayURLNormalizer.normalize))
+                            relayError = nil
                         }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("Remove \(url.absoluteString)")
                     }
                 }
-
+                ForEach(services.relays, id: \.self) { url in
+                    HStack(spacing: 8) {
+                        let state = states[url] ?? .disconnected
+                        Circle().fill(state == .connected ? Color.green : Color.secondary.opacity(0.45))
+                            .frame(width: 7, height: 7).accessibilityHidden(true)
+                        Text(url.absoluteString).font(.system(.callout, design: .monospaced))
+                            .truncationMode(.middle).lineLimit(1).help(url.absoluteString)
+                        Spacer()
+                        Text(state == .connected ? "Connected" : state == .connecting ? "Connecting" : "Disconnected")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize()
+                        Button {
+                            services.setDestinations(services.relays.filter { $0 != url })
+                            relayError = nil
+                        } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless).accessibilityLabel("Remove \(url.absoluteString)")
+                    }
+                }
                 HStack {
-                    TextField("wss://relay.example.com", text: $model.newRelayText)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { model.add() }
-                    Button("Add Relay") { model.add() }
-                        .disabled(!model.canAdd)
+                    TextField("New relay", text: $address, prompt: Text("wss://relay.example.com"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder).onSubmit(add)
+                    Button("Add Relay", action: add).disabled(address.isEmpty)
                 }
-                if let error = model.relayError {
-                    Text(error).font(.caption).foregroundStyle(.red)
-                }
+                if let relayError { Text(relayError).font(.caption).foregroundStyle(.red) }
             }
-
             Section("General") {
-                Toggle("Launch at Login", isOn: $model.launchAtLogin)
-                Toggle("Publish Sound", isOn: $model.playSound)
+                Toggle("Launch at Login", isOn: Binding(get: { login }, set: updateLogin))
+                if let loginError { Text(loginError).font(.caption).foregroundStyle(.secondary) }
+                Toggle("Publish Sound", isOn: $sound)
+                    .onChange(of: sound) { _, value in services.preferences.playSound = value }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480, height: 420)
-        .task { await model.refresh() }
-        .sheet(isPresented: $showingReplaceKey) {
-            SetupView(mode: .replace, keyManager: model.services.keyManager) {
-                showingReplaceKey = false
-                Task { await model.refresh() }
+        .frame(width: 500, height: 560)
+        .task {
+            for await snapshot in await services.relayPool.statusUpdates() {
+                states = Dictionary(uniqueKeysWithValues: snapshot.map { ($0.url, $0.state) })
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            login = LaunchAtLogin.isEnabled
+            if login { loginError = nil }
+        }
+        .sheet(isPresented: $showingKey) {
+            SetupView(mode: services.account == .missing ? .initial : .replace, services: services) {
+                showingKey = false
             }
         }
     }
-}
 
-@MainActor
-final class SettingsModel: ObservableObject {
-    @Published var relays: [URL] = []
-    @Published var relayStates: [URL: RelayState] = [:]
-    @Published var npubDisplay = "No account"
-    @Published var newRelayText = ""
-    @Published var relayError: String?
-    @Published var launchAtLogin: Bool {
-        didSet {
-            guard oldValue != launchAtLogin else { return }
-            do {
-                try LaunchAtLogin.setEnabled(launchAtLogin)
-            } catch {
-                launchAtLogin = oldValue
-                relayError = "Couldn't update login item."
-            }
-        }
-    }
-    @Published var playSound: Bool {
-        didSet {
-            guard oldValue != playSound else { return }
-            services.preferences.playSound = playSound
-        }
+    private func updateLogin(_ enabled: Bool) {
+        do {
+            try LaunchAtLogin.setEnabled(enabled)
+            loginError = SMAppService.mainApp.status == .requiresApproval
+                ? "Approve NostrBar in System Settings → Login Items." : nil
+        } catch { loginError = "Couldn’t update the login item." }
+        login = LaunchAtLogin.isEnabled
     }
 
-    let services: AppServices
-    private let onRelaysChanged: () -> Void
-
-    init(services: AppServices, onRelaysChanged: @escaping () -> Void) {
-        self.services = services
-        self.onRelaysChanged = onRelaysChanged
-        relays = services.preferences.relayURLs
-        launchAtLogin = LaunchAtLogin.isEnabled
-        playSound = services.preferences.playSound
-    }
-
-    var canAdd: Bool {
-        !newRelayText.trimmingCharacters(in: .whitespaces).isEmpty
-    }
-
-    func add() {
-        guard let url = RelayURLNormalizer.normalize(newRelayText) else {
-            relayError = "Relay URLs look like wss://relay.example.com"
+    private func add() {
+        guard let url = RelayURLNormalizer.normalize(address) else {
+            relayError = "Use wss://host or wss://host/path without credentials, query or fragment."
             return
         }
-        guard !relays.contains(url) else {
-            relayError = "Already in the list."
-            return
-        }
+        guard !services.relays.contains(url) else { relayError = "Already in the list."; return }
+        services.setDestinations(services.relays + [url])
+        address = ""
         relayError = nil
-        newRelayText = ""
-        relays.append(url)
-        save()
-    }
-
-    func remove(_ url: URL) {
-        relays.removeAll { $0 == url }
-        save()
-    }
-
-    private func save() {
-        services.preferences.relayURLs = relays
-        onRelaysChanged()
-        Task { await refreshStates() }
-    }
-
-    func refresh() async {
-        if let npub = await services.keyManager.identity?.npub {
-            npubDisplay = truncated(npub)
-        } else {
-            npubDisplay = "No account"
-        }
-        await refreshStates()
-    }
-
-    func refreshStates() async {
-        let snapshot = await services.relayPool.statusSnapshot()
-        var states: [URL: RelayState] = [:]
-        for entry in snapshot {
-            states[entry.url] = entry.state
-        }
-        relayStates = states
-    }
-
-    private func truncated(_ npub: String) -> String {
-        guard npub.count > 20 else { return npub }
-        return "\(npub.prefix(12))…\(npub.suffix(6))"
     }
 }

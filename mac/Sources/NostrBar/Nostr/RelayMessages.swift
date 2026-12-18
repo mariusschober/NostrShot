@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 /// Parsed client-relevant relay messages (NIP-01).
 enum RelayMessage: Equatable {
@@ -18,10 +19,11 @@ enum RelayMessage: Equatable {
         case "OK":
             guard array.count >= 3,
                   let id = array[1] as? String,
-                  let accepted = array[2] as? Bool
+                  let accepted = array[2] as? NSNumber,
+                  CFGetTypeID(accepted) == CFBooleanGetTypeID()
             else { return nil }
             let message = (array.count > 3 ? array[3] as? String : "") ?? ""
-            return .ok(eventID: id.lowercased(), accepted: accepted, message: message)
+            return .ok(eventID: id.lowercased(), accepted: accepted.boolValue, message: message)
         case "NOTICE":
             return .notice(array.count > 1 ? (array[1] as? String ?? "") : "")
         default:

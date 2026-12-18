@@ -3,43 +3,149 @@ import Foundation
 @preconcurrency import Speech
 
 /// On-device streaming dictation via Apple's Speech framework.
-/// Streams partial transcripts into the composer while listening.
-///
-/// Concurrency note: Speech/AVFoundation invoke their callbacks on private
-/// framework queues. Those closures are annotated `@Sendable` so they inherit
-/// no actor isolation (inherited MainActor isolation traps at runtime when the
-/// framework calls them off-main), and hop to the main actor explicitly.
 @MainActor
-final class DictationController: NSObject {
-    private var engine: AVAudioEngine?
-    private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var task: SFSpeechRecognitionTask?
-    private(set) var isListening = false
+final class DictationController {
+    enum Event: Sendable {
+        case partial(String)
+        case final(String)
+        case interrupted(String)
+    }
+
+    struct Backend {
+        let requestSpeech: @MainActor () async -> Bool
+        let requestMicrophone: @MainActor () async -> Bool
+        let capture: @MainActor (@escaping @MainActor (Event) -> Void) throws -> (() -> Void)
+    }
+
+    private let backend: Backend
+    private var session: UUID?
+    private var endCapture: (() -> Void)?
     private(set) var transcript = ""
+    var isListening: Bool { endCapture != nil }
 
-    /// Called on the main actor with the running transcript after each update.
     var onUpdate: ((String) -> Void)?
-    /// Called on the main actor when dictation can't start.
     var onUnavailable: ((String) -> Void)?
+    var onFinished: (() -> Void)?
 
-    /// Starts listening. Safe to call repeatedly; does nothing while active.
+    init(backend: Backend? = nil) {
+        self.backend = backend ?? Backend(
+            requestSpeech: Self.requestSpeechPermission,
+            requestMicrophone: Self.requestMicrophonePermission,
+            capture: Self.captureAudio
+        )
+    }
+
+    /// Reserves the session before requesting permission so a second start cannot overlap it.
     func start() async {
-        guard !isListening else { return }
+        guard session == nil, !Task.isCancelled else { return }
+        let id = UUID()
+        session = id
+        transcript = ""
 
-        guard await Self.ensurePermissions() else {
-            onUnavailable?("Allow microphone and speech access in System Settings to dictate.")
+        let speechGranted = await backend.requestSpeech()
+        guard canContinue(id) else { return }
+        guard speechGranted else {
+            fail("Allow speech recognition in System Settings to dictate.", session: id)
             return
         }
-        let recognizer = SFSpeechRecognizer()
-        guard let recognizer, recognizer.supportsOnDeviceRecognition else {
-            onUnavailable?("On-device dictation isn't available for this language.")
+
+        let microphoneGranted = await backend.requestMicrophone()
+        guard canContinue(id) else { return }
+        guard microphoneGranted else {
+            fail("Allow microphone access in System Settings to dictate.", session: id)
             return
         }
+
+        do {
+            let endCapture = try backend.capture { [weak self] event in
+                self?.receive(event, session: id)
+            }
+            // A backend can report a terminal event while creating the capture.
+            if session == id {
+                self.endCapture = endCapture
+            } else {
+                endCapture()
+            }
+        } catch {
+            fail(error.localizedDescription, session: id)
+        }
+    }
+
+    /// Invalidates pending permission and recognition callbacks before releasing the microphone.
+    @discardableResult
+    func stop() -> String {
+        session = nil
+        let endCapture = endCapture
+        self.endCapture = nil
+        endCapture?()
+        return transcript
+    }
+
+    private func canContinue(_ id: UUID) -> Bool {
+        guard session == id else { return false }
+        guard !Task.isCancelled else {
+            stop()
+            return false
+        }
+        return true
+    }
+
+    private func receive(_ event: Event, session id: UUID) {
+        guard session == id else { return }
+        switch event {
+        case .partial(let text):
+            updateTranscript(text)
+        case .final(let text):
+            updateTranscript(text)
+            guard session == id else { return }
+            stop()
+            onFinished?()
+        case .interrupted(let message):
+            fail(message, session: id)
+        }
+    }
+
+    private func updateTranscript(_ text: String) {
+        guard !text.isEmpty, text != transcript else { return }
+        transcript = text
+        onUpdate?(text)
+    }
+
+    private func fail(_ message: String, session id: UUID) {
+        guard session == id else { return }
+        stop()
+        onUnavailable?(message)
+    }
+
+    // MARK: - Apple Speech
+
+    private enum CaptureError: LocalizedError {
+        case unsupportedLanguage
+        case recognizerUnavailable
+        case microphoneUnavailable
+        case invalidInputFormat
+
+        var errorDescription: String? {
+            switch self {
+            case .unsupportedLanguage: "On-device dictation isn't available for this language."
+            case .recognizerUnavailable: "Speech recognition is currently unavailable."
+            case .microphoneUnavailable: "Couldn't access the microphone."
+            case .invalidInputFormat: "No microphone input available."
+            }
+        }
+    }
+
+    private static func captureAudio(
+        receive: @escaping @MainActor (Event) -> Void
+    ) throws -> (() -> Void) {
+        guard let recognizer = SFSpeechRecognizer(), recognizer.supportsOnDeviceRecognition else {
+            throw CaptureError.unsupportedLanguage
+        }
+        guard recognizer.isAvailable else { throw CaptureError.recognizerUnavailable }
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.requiresOnDeviceRecognition = true
-        self.request = request
 
         let engine = AVAudioEngine()
         let input = engine.inputNode
@@ -47,64 +153,59 @@ final class DictationController: NSObject {
         do {
             try engine.start()
         } catch {
-            onUnavailable?("Couldn't access the microphone.")
-            return
+            throw CaptureError.microphoneUnavailable
         }
-        // The input node reports its real hardware format only once the engine
-        // is running; a zero format would crash installTap.
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             engine.stop()
-            onUnavailable?("No microphone input available.")
-            return
+            throw CaptureError.invalidInputFormat
         }
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { @Sendable buffer, _ in
             request.append(buffer)
         }
-        self.engine = engine
 
-        task = recognizer.recognitionTask(with: request) { @Sendable [weak self] result, _ in
+        let observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { @Sendable _ in
+            DispatchQueue.main.async {
+                receive(.interrupted("Dictation stopped because the audio input changed."))
+            }
+        }
+        let task = recognizer.recognitionTask(with: request) { @Sendable result, error in
             let text = result?.bestTranscription.formattedString
-            Task { @MainActor in
-                guard let self, let text else { return }
-                self.transcript = text
-                self.onUpdate?(text)
+            let isFinal = result?.isFinal == true
+            let failed = error != nil
+            DispatchQueue.main.async {
+                if isFinal {
+                    receive(.final(text ?? ""))
+                    return
+                }
+                if let text { receive(.partial(text)) }
+                if failed { receive(.interrupted("Dictation was interrupted.")) }
             }
         }
 
-        transcript = ""
-        isListening = true
-    }
-
-    /// Stops listening and returns the transcript captured so far.
-    @discardableResult
-    func stop() -> String {
-        guard isListening else { return transcript }
-        let text = transcript
-        engine?.inputNode.removeTap(onBus: 0)
-        engine?.stop()
-        request?.endAudio()
-        task?.finish()
-        engine = nil
-        request = nil
-        task = nil
-        isListening = false
-        return text
-    }
-
-    // MARK: - Permissions
-
-    private static func ensurePermissions() async -> Bool {
-        let micGranted = await withCheckedContinuation { continuation in
-            AVCaptureDevice.requestAccess(for: .audio) { @Sendable granted in
-                continuation.resume(returning: granted)
-            }
+        return {
+            NotificationCenter.default.removeObserver(observer)
+            input.removeTap(onBus: 0)
+            engine.stop()
+            request.endAudio()
+            task.cancel()
         }
-        guard micGranted else { return false }
+    }
 
-        return await withCheckedContinuation { continuation in
+    private static func requestSpeechPermission() async -> Bool {
+        await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { @Sendable status in
                 continuation.resume(returning: status == .authorized)
+            }
+        }
+    }
+
+    private static func requestMicrophonePermission() async -> Bool {
+        await withCheckedContinuation { continuation in
+            AVCaptureDevice.requestAccess(for: .audio) { @Sendable granted in
+                continuation.resume(returning: granted)
             }
         }
     }

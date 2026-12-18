@@ -17,23 +17,19 @@ struct Preferences {
 
     var relayURLs: [URL] {
         get {
-            let strings = defaults.stringArray(forKey: Self.relaysKey)
-            return (strings ?? AppConstants.defaultRelays)
-                .compactMap(RelayURLNormalizer.normalize)
+            let strings = hasStoredRelays ? defaults.stringArray(forKey: Self.relaysKey) ?? [] : AppConstants.defaultRelays
+            var seen = Set<URL>()
+            return strings.compactMap(RelayURLNormalizer.normalize).filter { seen.insert($0).inserted }
         }
         set {
             let strings = newValue.map(\.absoluteString)
-            if strings.isEmpty {
-                defaults.set(AppConstants.defaultRelays, forKey: Self.relaysKey)
-            } else {
-                defaults.set(strings, forKey: Self.relaysKey)
-            }
+            defaults.set(strings, forKey: Self.relaysKey)
         }
     }
 
     /// True once the user has customized (or explicitly reset) relays.
     var hasStoredRelays: Bool {
-        defaults.stringArray(forKey: Self.relaysKey) != nil
+        defaults.object(forKey: Self.relaysKey) != nil
     }
 
     // MARK: - Draft

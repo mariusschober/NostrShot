@@ -23,17 +23,6 @@ struct Nip19Tests {
     }
 }
 
-struct DraftRestoreTests {
-    @Test func emptyEditorGetsPendingText() {
-        #expect(DraftRestore.merge(pending: "lost note", current: "") == "lost note")
-        #expect(DraftRestore.merge(pending: "lost note", current: "   \n  ") == "lost note")
-    }
-
-    @Test func typedTextIsPreservedBelow() {
-        #expect(DraftRestore.merge(pending: "lost note", current: "new thought") == "lost note\n\nnew thought")
-    }
-}
-
 struct SoundTests {
     @Test func producesValidWavData() throws {
         for sound in [AppSound.success, .failure] {

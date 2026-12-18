@@ -21,6 +21,8 @@ enum LaunchAtLogin {
 final class MenuBarController: NSObject, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private var allRelaysDown = false
+    private let services: AppServices
+    init(services: AppServices) { self.services = services }
 
     var onNewPost: (() -> Void)?
     var onCaptureSelection: (() -> Void)?
@@ -28,8 +30,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     var onCopyLastNoteLink: (() -> Void)?
     var onSettings: (() -> Void)?
 
-    /// True when a note link is available to copy; refreshed per menu open.
-    var hasLastNoteLink = false
+    var onReview: ((PendingNote) -> Void)?
 
     func install() {
         guard statusItem == nil else { return }
@@ -41,6 +42,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         // menu. The menu is popped up programmatically on demand.
         let menu = NSMenu()
         menu.delegate = self
+        menu.autoenablesItems = false
         self.menu = menu
         let button = item.button!
         button.action = #selector(statusItemClicked)
@@ -75,7 +77,15 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     func setRelayHealth(allDown: Bool) {
         guard allDown != allRelaysDown else { return }
         allRelaysDown = allDown
-        statusItem?.button?.image = Self.icon(allRelaysDown: allDown)
+        refreshIcon()
+    }
+
+    func refreshIcon() {
+        let pending = services.unconfirmed.contains { !services.sending.contains($0.id) }
+        let needsAttention = pending || services.recoveryError != nil || services.relays.isEmpty ||
+            (services.account != .loading && services.account.publicKey == nil)
+        statusItem?.button?.image = Self.icon(allRelaysDown: allRelaysDown || needsAttention)
+        statusItem?.button?.toolTip = pending ? "Review unconfirmed notes" : allRelaysDown ? "Relays disconnected" : "NostrBar"
     }
 
     // Cached template images to avoid repeated SF Symbol rasterization on health flips.
@@ -119,9 +129,25 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         }
         menu.addItem(dictate)
 
+        menu.addItem(.separator())
+        if let message = services.recoveryError { menu.addItem(.sectionHeader(title: message)) }
+        if !services.sending.isEmpty {
+            menu.addItem(.sectionHeader(title: "Sending · \(services.sending.count)"))
+        }
+        let waiting = services.unconfirmed.filter { !services.sending.contains($0.id) }
+        for note in waiting.reversed() {
+            let state = services.outcomes[note.id] ?? "Unconfirmed"
+            let time = Date(timeIntervalSince1970: TimeInterval(note.event.createdAt))
+                .formatted(date: .abbreviated, time: .standard)
+            let item = NSMenuItem(title: "\(state) · \(time)…", action: #selector(review(_:)), keyEquivalent: "")
+            item.representedObject = note.id
+            item.target = self
+            menu.addItem(item)
+        }
+        if let receipt = services.receipt { menu.addItem(.sectionHeader(title: receipt)) }
         let copyLink = NSMenuItem(title: "Copy Last Note Link", action: #selector(copyLinkClicked), keyEquivalent: "")
         copyLink.target = self
-        copyLink.isEnabled = hasLastNoteLink
+        copyLink.isEnabled = services.lastPublishedEvent != nil
         menu.addItem(copyLink)
 
         menu.addItem(.separator())
@@ -136,6 +162,12 @@ final class MenuBarController: NSObject, NSMenuDelegate {
             keyEquivalent: "q"
         )
         menu.addItem(quit)
+    }
+
+    @objc private func review(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              let note = services.unconfirmed.first(where: { $0.id == id }) else { return }
+        onReview?(note)
     }
 
     @objc private func newPostClicked() { onNewPost?() }

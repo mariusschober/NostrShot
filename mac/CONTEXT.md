@@ -1,3 +1,5 @@
+> Historical 1.0.0 handoff. For 1.1.0 use [README.md](README.md) and [ARCHITECTURE.md](ARCHITECTURE.md). The older publishing, storage, crash and build notes below predate the recovery redesign.
+
 # CONTEXT.md — Project Handoff
 
 Everything an engineer or agent needs to continue NostrBar without re-deriving its history. Read this before changing anything.

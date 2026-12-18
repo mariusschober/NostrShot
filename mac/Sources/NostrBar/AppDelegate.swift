@@ -3,17 +3,29 @@ import KeyboardShortcuts
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let services = AppServices()
+    private let smoke = CommandLine.arguments.contains("--smoke-settings")
+    lazy var services: AppServices = {
+        guard smoke else { return AppServices() }
+        return AppServices(preferences: Preferences(defaults: UserDefaults(suiteName: "NostrBar.Smoke")!), file: nil)
+    }()
 
     private lazy var composer = ComposerController(services: services)
-    private lazy var menuBar = MenuBarController()
-    private lazy var settingsWindow = SettingsWindowController(services: services) { [weak self] in
-        self?.relaysDidChange()
-    }
+    private lazy var menuBar = MenuBarController(services: services)
+    private lazy var settingsWindow = SettingsWindowController(services: services)
     private var setupWindow: SetupWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        EditingMenu.install()
+        // Exercise the packaged UI without loading an identity or connecting to relays.
+        if smoke {
+            Task { await checkSettings() }
+            return
+        }
         menuBar.install()
+        menuBar.onReview = { [weak self] in self?.review($0) }
+        services.openSettings = { [weak self] in self?.openSettings() }
+        services.onStatusChanged = { [weak self] in self?.menuBar.refreshIcon() }
+        menuBar.refreshIcon()
         menuBar.onNewPost = { [weak self] in self?.newPostRequested() }
         menuBar.onCaptureSelection = { [weak self] in self?.captureSelectionRequested() }
         menuBar.onDictate = { [weak self] in self?.dictationRequested() }
@@ -67,16 +79,152 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Identity loads in the background; UI must never wait on Keychain.
         Task {
-            await services.keyManager.loadStoredIdentity()
-            if await services.keyManager.hasIdentity {
-                await services.relayPool.setRelays(services.preferences.relayURLs)
-            } else {
-                showSetup(mode: .initial)
-            }
+            await services.reloadAccount()
+            menuBar.refreshIcon()
+            if services.account == .missing { showSetup(mode: .initial) }
+            else if services.account.publicKey == nil { openSettings() }
         }
     }
 
+    private func checkSettings() async {
+        func recorderCount(_ view: NSView) -> Int {
+            if view is KeyboardShortcuts.RecorderCocoa { return 1 }
+            return view.subviews.reduce(0) { $0 + recorderCount($1) }
+        }
+        // A test instance must never read the owner's Keychain or publish.
+        services.account = .loading
+        settingsWindow.window.ignoresMouseEvents = true
+        let menu = NSMenu()
+        menuBar.menuWillOpen(menu)
+        guard menu.item(withTitle: "Copy Last Note Link")?.isEnabled == false,
+              let settings = menu.item(withTitle: "Settings…"), let action = settings.action else { exit(EXIT_FAILURE) }
+        menuBar.onSettings = { [weak self] in self?.openSettings() }
+        for run in 1...2 {
+            guard NSApp.sendAction(action, to: settings.target, from: settings) else { exit(EXIT_FAILURE) }
+            try? await Task.sleep(for: .milliseconds(500))
+            let window = settingsWindow.window
+            guard window.isVisible, let content = window.contentView,
+                  recorderCount(content) == 3 else { exit(EXIT_FAILURE) }
+            if run == 1 { snapshot(content, name: "Settings") }
+            window.close()
+        }
+
+        // Use the ordinary empty editor without enabling a production identity.
+        services.account = .ready(npub: "sample", hex: "")
+        var times = [Double]()
+        for attempt in 0...5 {
+            let start = ProcessInfo.processInfo.systemUptime
+            newPostRequested()
+            while !(NSApp.keyWindow?.firstResponder is ComposerTextView) &&
+                    ProcessInfo.processInfo.systemUptime - start < 1 {
+                try? await Task.sleep(for: .milliseconds(1))
+            }
+            guard let editor = NSApp.keyWindow?.firstResponder as? ComposerTextView, editor.isEditable,
+                  let content = editor.window?.contentView else { exit(EXIT_FAILURE) }
+            times.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
+            if attempt == 5 {
+                try? await Task.sleep(for: .milliseconds(160))
+                guard composer.isVisible else { exit(EXIT_FAILURE) }
+                snapshot(content, name: "Composer")
+                await checkEditing(editor)
+            }
+            composer.hide()
+        }
+        print("Action to editable (ms), first then warm: \(times)")
+        print("Settings opened twice with three shortcut recorders")
+        NSApp.terminate(nil)
+    }
+
+    private func checkEditing(_ editor: ComposerTextView) async {
+        func key(_ letter: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = .command) {
+            guard let window = editor.window, window.isKeyWindow,
+                  let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, characters: letter, charactersIgnoringModifiers: letter,
+                    isARepeat: false, keyCode: code) else { exit(EXIT_FAILURE) }
+            NSApp.sendEvent(event)
+        }
+        let sample = "First thought 🧭\nSecond thought"
+        // Start from a saved draft. Two insertText calls in a synthetic event
+        // loop can otherwise share one undo group with the test setup.
+        composer.text = sample
+        let deadline = ContinuousClock.now + .seconds(1)
+        while editor.string != sample && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        editor.setSelectedRange(NSRange(location: sample.utf16.count, length: 0))
+        key("a", 0)
+        func require(_ success: Bool, _ label: String) {
+            guard success else {
+                print("Editing check failed: \(label), lengths \(editor.string.utf16.count)/\(composer.text.utf16.count), selection \(editor.selectedRange()), undo \(editor.undoManager?.canUndo == true), redo \(editor.undoManager?.canRedo == true)")
+                exit(EXIT_FAILURE)
+            }
+            print("Passed: \(label)")
+        }
+        let all = NSRange(location: 0, length: sample.utf16.count)
+        require(editor.selectedRange() == all, "Select All across lines and emoji")
+        for letter in ["x", "c", "v"] {
+            let item = NSApp.mainMenu?.item(withTitle: "Edit")?.submenu?.items.first { $0.keyEquivalent == letter }
+            guard let action = item?.action else { exit(EXIT_FAILURE) }
+            require((NSApp.target(forAction: action) as? ComposerTextView) === editor, "Edit target for ⌘" + letter)
+        }
+        editor.insertText("Replacement", replacementRange: editor.selectedRange())
+        try? await Task.sleep(for: .milliseconds(40))
+        require(composer.text == "Replacement", "Replace selection")
+        key("z", 6)
+        try? await Task.sleep(for: .milliseconds(40))
+        require(editor.string == sample && composer.text == sample, "Undo replacement")
+        key("Z", 6, [.command, .shift])
+        try? await Task.sleep(for: .milliseconds(40))
+        require(editor.string == "Replacement" && composer.text == "Replacement", "Redo replacement")
+        let partial = NSRange(location: 2, length: 5)
+        editor.setSelectedRange(partial)
+        composer.hide()
+        newPostRequested()
+        try? await Task.sleep(for: .milliseconds(50))
+        require(editor.selectedRange() == partial, "Reopen selection")
+        composer.showOrFocus(prefill: "🧭")
+        try? await Task.sleep(for: .milliseconds(50))
+        require(editor.string == "Re🧭ment", "Capture replaces only the selected range")
+        key("z", 6)
+        try? await Task.sleep(for: .milliseconds(50))
+        require(editor.string == "Replacement" && editor.selectedRange() == partial, "Undo capture and restore selection")
+        key("Z", 6, [.command, .shift])
+        try? await Task.sleep(for: .milliseconds(50))
+        require(editor.string == "Re🧭ment", "Redo capture")
+        key("a", 0)
+        let long = (1...35).map { "Line \($0)   •   a quick capture" }.joined(separator: "\n")
+        editor.insertText(long, replacementRange: editor.selectedRange())
+        try? await Task.sleep(for: .milliseconds(180))
+        let height = editor.window?.frame.height ?? 0
+        require(height > 300 && height <= 440 && editor.string == long, "Long draft expands and scrolls")
+        if let content = editor.window?.contentView { snapshot(content, name: "Long") }
+        key("a", 0)
+        editor.insertText("Small again", replacementRange: editor.selectedRange())
+        try? await Task.sleep(for: .milliseconds(150))
+        require(editor.window?.frame.height == AppConstants.composerSize.height, "Return to compact size")
+        key("\r", 36, [])
+        try? await Task.sleep(for: .milliseconds(50))
+        require(composer.isVisible && composer.text == "Small again\n", "Return inserts a newline")
+        key("\u{1b}", 53, [])
+        try? await Task.sleep(for: .milliseconds(50))
+        require(!composer.isVisible && services.notes.state.draft == "Small again\n", "Escape saves without publishing")
+
+    }
+
+    /// Optional test captures contain only the app’s isolated sample windows.
+    private func snapshot(_ content: NSView, name: String) {
+        guard let directory = ProcessInfo.processInfo.environment["NOSTRBAR_SMOKE_OUTPUT"],
+              let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { return }
+        content.cacheDisplay(in: content.bounds, to: bitmap)
+        let file = URL(fileURLWithPath: directory).appendingPathComponent(name + ".png")
+        try? bitmap.representation(using: .png, properties: [:])?.write(to: file, options: .withoutOverwriting)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        guard !smoke else { return }
+        composer.stopDictation()
+        composer.flushDraftSave()
         let pool = services.relayPool
         Task { await pool.shutdownAll() }
     }
@@ -95,10 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Capture BEFORE activating our app: the selection belongs to the
         // currently frontmost application.
         let selected = SelectionCapture.capture()
-        if selected == nil, !SelectionCapture.isTrusted(prompt: true) {
-            // The system permission dialog is showing; composer opens without text.
-            menuBar.hasLastNoteLink = services.lastPublishedEvent != nil
-        }
+        if selected == nil { _ = SelectionCapture.isTrusted(prompt: true) }
         composer.showOrFocus(prefill: selected)
     }
 
@@ -116,33 +261,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openSettings() {
-        NSApp.activate(ignoringOtherApps: true)
+        if let setupWindow { setupWindow.show(); return }
         settingsWindow.show()
     }
 
     private func showSetup(mode: SetupView.Mode) {
         if setupWindow == nil {
-            setupWindow = SetupWindowController(keyManager: services.keyManager, mode: mode) { [weak self] in
+            setupWindow = SetupWindowController(services: services, mode: mode) { [weak self] in
                 guard let self else { return }
                 self.setupWindow?.close()
                 self.setupWindow = nil
-                self.identitySetupFinished()
+                self.menuBar.refreshIcon()
             }
         }
         setupWindow?.show()
     }
 
-    private func identitySetupFinished() {
-        Task {
-            if await services.keyManager.hasIdentity {
-                await services.relayPool.setRelays(services.preferences.relayURLs)
-            }
-        }
-    }
-
-    private func relaysDidChange() {
-        Task {
-            await services.relayPool.setRelays(services.preferences.relayURLs)
+    private func review(_ note: PendingNote) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = services.outcomes[note.id] ?? "Delivery unconfirmed"
+        let eligible = note.canResend(as: services.account.publicKey, relays: services.relays)
+            && services.outcomes[note.id] != "Accepted"
+        let explanation = eligible
+            ? "A relay may already have this note. Resend uses the same signed event."
+            : "Resend requires the original account, valid event and all original relays."
+        alert.informativeText = explanation
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 380, height: 185))
+        scroll.hasVerticalScroller = true
+        let view = NSTextView(frame: scroll.bounds)
+        view.isEditable = false
+        view.isVerticallyResizable = true
+        view.textContainer?.widthTracksTextView = true
+        view.font = .systemFont(ofSize: 13)
+        view.string = note.event.content + "\n\n" + note.author + "\n" +
+            note.destinations.map(\.absoluteString).joined(separator: "\n")
+        scroll.documentView = view
+        alert.accessoryView = scroll
+        alert.addButton(withTitle: "Close")
+        alert.addButton(withTitle: "Resend").isEnabled = eligible
+        alert.addButton(withTitle: "Copy Text")
+        alert.addButton(withTitle: "Discard…")
+        switch alert.runModal() {
+        case .alertSecondButtonReturn: services.resend(note)
+        case .alertThirdButtonReturn:
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(note.event.content, forType: .string)
+        case NSApplication.ModalResponse(rawValue: 1003):
+            let confirm = NSAlert()
+            confirm.messageText = "Remove this local recovery copy?"
+            confirm.informativeText = "This does not delete a note from relays."
+            confirm.addButton(withTitle: "Cancel")
+            confirm.addButton(withTitle: "Discard")
+            if confirm.runModal() == .alertSecondButtonReturn { services.discard(note) }
+        default: break
         }
     }
 }

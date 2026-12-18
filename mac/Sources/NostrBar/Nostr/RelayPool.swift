@@ -1,54 +1,55 @@
 import Foundation
-import os
+
+struct DeliveryProgress: Equatable, Sendable {
+    fileprivate(set) var accepted: Int
+    fileprivate(set) var rejected: Int
+    fileprivate(set) var unreachable: Int
+    let total: Int
+
+    init(accepted: Int = 0, rejected: Int = 0, unreachable: Int = 0, total: Int) {
+        self.accepted = accepted
+        self.rejected = rejected
+        self.unreachable = unreachable
+        self.total = total
+    }
+}
 
 /// Coordinates a small pool of relay connections and concurrent publishing.
 actor RelayPool {
-    private var connections: [URL: RelayConnection] = [:]
-    private let log = Logger(subsystem: AppConstants.loggingSubsystem, category: "relay-pool")
-    private var healthDebounceTask: Task<Void, Never>?
+    struct StatusEntry: Equatable, Sendable {
+        let url: URL
+        let state: RelayState
+    }
 
-    /// Called on a background task whenever aggregate health may have changed.
-    /// `true` means every configured relay is currently disconnected.
+    private let makeTransport: RelayTransportFactory
+    private var connections: [URL: RelayConnection] = [:]
+    private var observers: [UUID: AsyncStream<[StatusEntry]>.Continuation] = [:]
+    private var lastStatus: [StatusEntry] = []
+
+    /// Called after aggregate health changes. Set once before using the pool.
     nonisolated(unsafe) var onAllRelaysDown: (@Sendable (Bool) -> Void)?
+
+    init(makeTransport: @escaping RelayTransportFactory = RelayWebSocket.make) {
+        self.makeTransport = makeTransport
+    }
 
     /// Reconciles the configured relay set: connects new, shuts down removed.
     func setRelays(_ urls: [URL]) {
-        let newURLs = Set(urls)
-        let oldURLs = Set(connections.keys)
-
-        for removed in oldURLs.subtracting(newURLs) {
+        let newURLs = Set(urls.compactMap { RelayURLNormalizer.normalize($0.absoluteString) })
+        for removed in Set(connections.keys).subtracting(newURLs) {
             guard let connection = connections.removeValue(forKey: removed) else { continue }
+            connection.retire()
             Task { await connection.shutdown() }
         }
+
         for added in newURLs.subtracting(connections.keys) {
-            let connection = RelayConnection(url: added)
-            connection.onStateChange = { [weak self] in
-                Task { await self?.healthDidChange() }
+            let connection = RelayConnection(url: added, makeTransport: makeTransport) { [weak self] in
+                Task { await self?.emitStatus() }
             }
             connections[added] = connection
             Task { await connection.connect() }
         }
-    }
-
-    private func healthDidChange() async {
-        // Debounce burst of 4 connects at launch (<1s) into single callback.
-        healthDebounceTask?.cancel()
-        healthDebounceTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(120))
-            guard let self, !Task.isCancelled else { return }
-            await self.emitHealth()
-        }
-    }
-
-    private func emitHealth() async {
-        var allDown = !connections.isEmpty
-        for connection in connections.values {
-            if await connection.state == .connected {
-                allDown = false
-                break
-            }
-        }
-        onAllRelaysDown?(allDown)
+        emitStatus()
     }
 
     func connectAll() {
@@ -65,98 +66,121 @@ actor RelayPool {
     }
 
     func shutdownAll() {
-        healthDebounceTask?.cancel()
-        healthDebounceTask = nil
         for connection in connections.values {
+            connection.retire()
             Task { await connection.shutdown() }
         }
         connections.removeAll()
+        emitStatus()
     }
 
-    struct StatusEntry: Sendable {
-        let url: URL
-        let state: RelayState
+    func statusSnapshot() -> [StatusEntry] {
+        connections.map { StatusEntry(url: $0.key, state: $0.value.state) }
+            .sorted { $0.url.absoluteString < $1.url.absoluteString }
     }
 
-    func statusSnapshot() async -> [StatusEntry] {
-        var entries: [StatusEntry] = []
-        for url in connections.keys.sorted(by: { $0.absoluteString < $1.absoluteString }) {
-            guard let connection = connections[url] else { continue }
-            entries.append(StatusEntry(url: url, state: await connection.state))
+    /// Emits the current snapshot and subsequent changes until the subscriber cancels.
+    func statusUpdates() -> AsyncStream<[StatusEntry]> {
+        let (stream, continuation) = AsyncStream<[StatusEntry]>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let id = UUID()
+        observers[id] = continuation
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeObserver(id) }
         }
-        return entries
+        continuation.yield(statusSnapshot())
+        return stream
     }
 
-    /// Publishes one signed event to every relay concurrently.
-    ///
-    /// Returns `true` as soon as any relay accepts. Remaining relays continue
-    /// broadcasting in the background; their responses resolve independently.
-    /// Fixed: previous AsyncStream early-return leaked the stream until last
-    /// relay finished (3s) and left buffer orphaned on rapid-fire publishes.
-    func publish(_ event: NostrEvent) async -> Bool {
-        let message = NostrEventFactory.relayMessage(event)
-        let targets = Array(connections.values)
-        guard !targets.isEmpty else { return false }
+    private func removeObserver(_ id: UUID) {
+        observers.removeValue(forKey: id)
+    }
 
-        // Use a gate that resumes the outer continuation on first acceptance
-        // or last failure, allowing remaining relays to continue publishing
-        // in detached Tasks without leaking AsyncStream buffers.
-        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            let gate = PublishGate(count: targets.count, continuation: continuation)
-            for connection in targets {
-                Task {
-                    let result = await connection.publish(id: event.id, messageJSON: message)
-                    await gate.report(result)
+    private func emitStatus() {
+        let snapshot = statusSnapshot()
+        guard snapshot != lastStatus else { return }
+        let wasAllDown = allDown(lastStatus)
+        lastStatus = snapshot
+        for observer in observers.values { observer.yield(snapshot) }
+
+        let isAllDown = allDown(snapshot)
+        if wasAllDown != isAllDown { onAllRelaysDown?(isAllDown) }
+    }
+
+    private func allDown(_ snapshot: [StatusEntry]) -> Bool {
+        !snapshot.isEmpty && !snapshot.contains { $0.state == .connected }
+    }
+
+    /// Publishes to intended destinations that are still configured.
+    /// Removed or invalid destinations count as unreachable.
+    func publish(
+        _ event: NostrEvent, to urls: [URL], onUpdate: @escaping @Sendable (DeliveryProgress) -> Void
+    ) async -> DeliveryProgress {
+        let targets = Set(urls.map { RelayURLNormalizer.normalize($0.absoluteString) ?? $0 })
+        let message = NostrEventFactory.relayMessage(event)
+
+        return await withTaskGroup(of: RelayConnection.PublishResult.self) { group in
+            for url in targets {
+                group.addTask { await self.publish(id: event.id, message: message, to: url) }
+            }
+
+            var progress = DeliveryProgress(total: targets.count)
+            onUpdate(progress)
+            for await result in group {
+                switch result {
+                case .accepted: progress.accepted += 1
+                case .rejected: progress.rejected += 1
+                case .unreachable: progress.unreachable += 1
+                }
+                onUpdate(progress)
+            }
+            return progress
+        }
+    }
+
+    private func publish(id: String, message: String, to url: URL) async -> RelayConnection.PublishResult {
+        guard let connection = connections[url] else { return .unreachable }
+        return await connection.publish(id: id, messageJSON: message)
+    }
+
+    /// Compatibility entry point that returns on first acceptance. Other relays
+    /// continue to their own deadlines.
+    func publish(_ event: NostrEvent) async -> Bool {
+        let urls = Array(connections.keys)
+        let (stream, result) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        Task {
+            _ = await publish(event, to: urls) { progress in
+                if progress.accepted > 0 {
+                    result.yield(true)
+                    result.finish()
                 }
             }
+            result.finish()
         }
+
+        var iterator = stream.makeAsyncIterator()
+        return await iterator.next() ?? false
     }
 }
 
-/// Gate that resumes exactly once: on first `.accepted` or when all relays
-/// have reported failure. Remaining reports after success are dropped.
-private actor PublishGate {
-    private var remaining: Int
-    private var finished = false
-    private let continuation: CheckedContinuation<Bool, Never>
-
-    init(count: Int, continuation: CheckedContinuation<Bool, Never>) {
-        self.remaining = count
-        self.continuation = continuation
-    }
-
-    func report(_ result: RelayConnection.PublishResult) {
-        guard !finished else {
-            // Still countdown to avoid leak, but don't resume twice.
-            remaining -= 1
-            return
-        }
-        if case .accepted = result {
-            finished = true
-            continuation.resume(returning: true)
-            remaining -= 1
-            return
-        }
-        remaining -= 1
-        if remaining == 0 {
-            finished = true
-            continuation.resume(returning: false)
-        } else if remaining < 0 {
-            assertionFailure("PublishGate underflow")
-        }
-    }
-}
-
-/// Normalizes and validates a user-provided relay URL string.
 enum RelayURLNormalizer {
     static func normalize(_ input: String) -> URL? {
-        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard trimmed.hasPrefix("wss://"), trimmed.count > "wss://".count else { return nil }
-        guard var components = URLComponents(string: trimmed) else { return nil }
-        guard let host = components.host, !host.isEmpty else { return nil }
-        if components.path == "/" { components.path = "" }
-        components.query = nil
-        components.fragment = nil
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: trimmed, encodingInvalidCharacters: false),
+              components.scheme?.lowercased() == "wss",
+              let host = components.host, !host.isEmpty,
+              host.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil else { return nil }
+
+        if let port = components.port {
+            guard (1...65535).contains(port) else { return nil }
+        } else if trimmed.dropFirst("wss://".count).prefix(while: { $0 != "/" }).hasSuffix(":") {
+            return nil
+        }
+
+        components.scheme = "wss"
+        components.host = host.lowercased()
+        if components.percentEncodedPath == "/" { components.percentEncodedPath = "" }
         return components.url
     }
 }

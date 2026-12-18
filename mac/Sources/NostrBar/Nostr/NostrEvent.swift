@@ -2,7 +2,7 @@ import Foundation
 import P256K
 
 /// A signed Nostr event (NIP-01). All fields are lowercase-hex where applicable.
-struct NostrEvent: Equatable, Sendable {
+struct NostrEvent: Codable, Equatable, Sendable {
     var id: String
     var pubkey: String
     var createdAt: Int

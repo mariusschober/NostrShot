@@ -8,7 +8,7 @@ enum NostrBarApp {
         let bundleID = AppConstants.bundleIdentifier
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
         // If another instance is already running, activate it and exit.
-        if running.filter({ $0.processIdentifier != NSRunningApplication.current.processIdentifier }).first != nil {
+        if !CommandLine.arguments.contains("--smoke-settings"), running.filter({ $0.processIdentifier != NSRunningApplication.current.processIdentifier }).first != nil {
             // Best-effort activation of existing instance; exit duplicate.
             for app in running where app.processIdentifier != NSRunningApplication.current.processIdentifier {
                 app.activate(options: [])

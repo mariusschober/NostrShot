@@ -1,114 +1,83 @@
 import SwiftUI
 
-/// First-run / replace-key window content. The key is validated before it is
-/// stored, then only the derived npub is shown.
 struct SetupView: View {
-    enum Mode {
-        case initial
-        case replace
-    }
-
+    enum Mode { case initial, replace }
     let mode: Mode
-    let keyManager: KeyManager
+    @ObservedObject var services: AppServices
     var onDone: () -> Void
-
     @State private var keyInput = ""
     @State private var errorText: String?
-    @State private var importedNpub: String?
-    @State private var isImporting = false
+    @State private var preview: String?
+    @State private var busy = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(mode == .initial ? "Add your Nostr private key" : "Replace your private key")
-                    .font(.headline)
-                Text("It stays on this Mac and is used locally to sign posts.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-
-            if let importedNpub {
-                confirmedContent(importedNpub)
-            } else {
-                importContent
-            }
-        }
-        .padding(24)
-        .frame(width: 380)
-    }
-
-    @ViewBuilder
-    private func confirmedContent(_ npub: String) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Connected as")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            Text(truncated(npub))
-                .font(.system(.body, design: .monospaced))
-                .textSelection(.enabled)
-
+            Text(mode == .initial ? "Add your Nostr account" : "Change your Nostr account")
+                .font(.headline)
+            if let preview {
+                Text("Public identity for future posts")
+                Text(preview).font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if mode == .replace {
+                    Text("Keep a backup of your current key. Replacing it removes it from this app. Existing drafts will publish under the new account. Unconfirmed posts stay tied to the previous account.")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Text("Your private key stays in this Mac’s Keychain.")
+                SecureField("nsec1… or 64 hex characters", text: $keyInput)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(busy)
+            }
+            if let errorText { Text(errorText).foregroundStyle(.red) }
             HStack {
-                Spacer()
-                Button("Continue") { onDone() }
-                    .keyboardShortcut(.defaultAction)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var importContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SecureField("nsec1… or 64 hex characters", text: $keyInput)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
-                .disabled(isImporting)
-
-            if let errorText {
-                Text(errorText)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-
-            HStack(spacing: 8) {
                 Spacer()
                 Button("Cancel") {
                     keyInput = ""
-                    errorText = nil
                     onDone()
                 }
                 .keyboardShortcut(.cancelAction)
-                Button(isImporting ? "Importing…" : "Import") { importKey() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(keyInput.trimmingCharacters(in: .whitespaces).isEmpty || isImporting)
+                .disabled(busy)
+                if preview == nil {
+                    Button("Review Account") { check() }
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(keyInput.isEmpty || busy)
+                } else {
+                    Button(mode == .initial ? "Use Account" : "Replace Key") { commit() }
+                        .disabled(busy || services.signing || !services.sending.isEmpty || services.replacingKey)
+                }
             }
         }
+        .padding(22)
+        .frame(width: 410)
+        .interactiveDismissDisabled(busy)
     }
 
-    private func importKey() {
-        isImporting = true
+    private func check() {
+        busy = true
         errorText = nil
-        let input = keyInput
         Task {
+            defer { busy = false }
+            do { preview = try await services.keyManager.preview(keyInput) }
+            catch { errorText = (error as? KeyManager.ImportError)?.userMessage ?? "Couldn’t read this key." }
+        }
+    }
+
+    private func commit() {
+        guard !busy, !services.signing, services.sending.isEmpty, !services.replacingKey else { return }
+        busy = true
+        services.replacingKey = true
+        Task {
+            defer { busy = false; services.replacingKey = false }
             do {
-                importedNpub = try await keyManager.importKey(input)
+                try await services.keyManager.importKey(keyInput)
                 keyInput = ""
+                await services.reloadAccount()
+                services.resetReceipt()
+                onDone()
             } catch {
-                errorText = friendly(error)
+                errorText = (error as? KeyManager.ImportError)?.userMessage ?? "Couldn’t store this key."
             }
-            isImporting = false
         }
-    }
-
-    private func friendly(_ error: Error) -> String {
-        if case KeyManager.ImportError.invalidKey(let message)? = error as? KeyManager.ImportError {
-            return message
-        }
-        return "Couldn't read this key."
-    }
-
-    private func truncated(_ npub: String) -> String {
-        guard npub.count > 20 else { return npub }
-        return "\(npub.prefix(12))…\(npub.suffix(6))"
     }
 }
 
@@ -116,7 +85,7 @@ extension KeyManager.ImportError {
     var userMessage: String {
         switch self {
         case .invalidKey(let message): message
-        case .keychainFailure: "Couldn't store the key in your Keychain."
+        case .keychainFailure: "Couldn’t store the key in your Keychain."
         }
     }
 }

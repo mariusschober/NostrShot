@@ -14,7 +14,7 @@ struct DraftTests {
         prefs.draftText = "unfinished thought"
 
         // A new instance reading the same defaults simulates an app relaunch.
-        var reloaded = Preferences(defaults: prefs.defaults)
+        let reloaded = Preferences(defaults: prefs.defaults)
         #expect(reloaded.draftText == "unfinished thought")
     }
 
@@ -57,10 +57,11 @@ struct RelayDefaultsTests {
         var reloaded = Preferences(defaults: prefs.defaults)
         #expect(reloaded.relayURLs == custom)
 
-        // Clearing restores defaults.
+        // Removing every destination must stay empty.
         reloaded.relayURLs = []
         let again = Preferences(defaults: prefs.defaults)
-        #expect(again.relayURLs.map(\.absoluteString) == AppConstants.defaultRelays.compactMap(RelayURLNormalizer.normalize).map(\.absoluteString))
+        #expect(again.relayURLs.isEmpty)
+        #expect(again.hasStoredRelays)
     }
 
     @Test func defaultRelaysAreWellFormed() {

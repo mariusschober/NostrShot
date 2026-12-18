@@ -7,12 +7,16 @@ CONFIG=release
 NAME=NostrBar
 VERSION=$(sed -n 's/.*static let version = "\([^"]*\)".*/\1/p' Sources/NostrBar/AppConstants.swift)
 
-swift build -c "$CONFIG"
+swift build -c "$CONFIG" --disable-automatic-resolution
 BIN="$(swift build -c "$CONFIG" --show-bin-path)"
+SHORTCUTS="KeyboardShortcuts_KeyboardShortcuts.bundle"
+test -d "$BIN/$SHORTCUTS" || { echo "Missing $BIN/$SHORTCUTS" >&2; exit 1; }
 
 APP="build/$NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+# SwiftPM's Bundle.module resolves the recorder's strings here on installed Macs.
+ditto "$BIN/$SHORTCUTS" "$APP/Contents/Resources/$SHORTCUTS"
 
 # Generate the app icon if missing.
 if [ ! -f build/AppIcon.icns ]; then
@@ -43,7 +47,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 	<key>CFBundleShortVersionString</key>
 	<string>$VERSION</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>4</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>LSMinimumSystemVersion</key>
@@ -62,10 +66,26 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+REVISION=$(git rev-parse --verify HEAD || echo unknown)
+if [ -n "$(git status --porcelain -- Sources Package.swift Package.resolved scripts)" ]; then REVISION="$REVISION-dirty"; fi
+SOURCE_HASH=$(find Sources scripts -type f -print | LC_ALL=C sort | while read -r path; do shasum -a 256 "$path"; done | shasum -a 256 | cut -d' ' -f1)
+plutil -insert NostrBarRevision -string "$REVISION" "$APP/Contents/Info.plist"
+plutil -insert NostrBarSourceSHA256 -string "$SOURCE_HASH" "$APP/Contents/Info.plist"
+plutil -insert NostrBarToolchain -string "$(swift --version | head -1)" "$APP/Contents/Info.plist"
 cp "$BIN/$NAME" "$APP/Contents/MacOS/$NAME"
 # Strip debug symbols and local symbols: saves ~200K __LINKEDIT resident and
-# reduces file size. No sanitizer in Release; dsym already absent.
+# keep the matching symbol archive outside the distribution.
+UUID=$(dwarfdump --uuid "$BIN/$NAME" | awk 'NR==1 {print $2}')
+SYMBOLS="build/symbols/$UUID"
+mkdir -p "$SYMBOLS"
+if [ -d "$BIN/$NAME.dSYM" ]; then
+    ditto "$BIN/$NAME.dSYM" "$SYMBOLS/$NAME.dSYM"
+else
+    dsymutil "$BIN/$NAME" -o "$SYMBOLS/$NAME.dSYM"
+fi
+dwarfdump --uuid "$SYMBOLS/$NAME.dSYM" | grep -q "$UUID"
 strip -x -S "$APP/Contents/MacOS/$NAME" 2>/dev/null || true
-codesign --force --sign - "$APP"
+codesign --force --sign "${NOSTRBAR_SIGN_IDENTITY:--}" "$APP"
+codesign --verify --deep --strict "$APP"
 
 echo "Built $APP"

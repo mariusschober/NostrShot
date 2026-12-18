@@ -1,67 +1,347 @@
 import Foundation
 import os
 
-/// Connection state of a single relay.
 enum RelayState: Equatable, Sendable {
     case disconnected
     case connecting
     case connected
 }
 
-/// One WebSocket connection to one relay, with automatic reconnect and backoff.
-///
-/// Publishes are awaited against a hard deadline; continuations are always resumed
-/// exactly once (by an `OK` response, by disconnect cleanup, or by the deadline).
+/// One socket for one connection generation. Its callbacks may arrive after cancellation.
+protocol RelayTransport: Sendable {
+    func start()
+    func cancel()
+    func send(_ message: String) async throws
+    func receive() async throws -> Data
+    func ping(completion: @escaping @Sendable (Bool) -> Void)
+}
+
+typealias RelayTransportFactory = @Sendable (
+    URL, @escaping @Sendable () -> Void, @escaping @Sendable () -> Void
+) -> any RelayTransport
+
 actor RelayConnection {
-    let url: URL
-
-    private(set) var state: RelayState = .disconnected
-
-    private var session: URLSession?
-    private var webSocket: URLSessionWebSocketTask?
-    private var receiveTask: Task<Void, Never>?
-    private var pingTask: Task<Void, Never>?
-    private var reconnectTask: Task<Void, Never>?
-    private var reconnectAttempt = 0
-    private var shuttingDown = false
-    private var openWaiters: [CheckedContinuation<Bool, Never>] = []
-    /// Pending publishes keyed by lowercase event id.
-    private var pendingDeadlines: [String: Task<Void, Never>] = [:]
-
-    /// Fired (from the actor) after every connection-state transition.
-    nonisolated(unsafe) var onStateChange: (@Sendable () -> Void)?
-
-    // Keepalive tuned for 4 warm relays: 60s keeps NAT/relay idle window open
-    // (10s compose needs no ping, but hours idle between posts does) while
-    // halving wakeups vs 30s. 120s would risk 90s close on nos.lol.
-    private static let pingInterval: Duration = .seconds(60)
-
-    private let log = Logger(subsystem: AppConstants.loggingSubsystem, category: "relay")
-
-    init(url: URL) {
-        self.url = url
+    enum PublishResult: Equatable, Sendable {
+        case accepted(String)
+        case rejected(String)
+        case unreachable
     }
 
-    // MARK: - Lifecycle
+    private struct Availability {
+        var state: RelayState = .disconnected
+        var retired = false
+    }
+
+    private struct Waiter {
+        let continuation: CheckedContinuation<PublishResult, Never>
+        let deadline: ContinuousClock.Instant
+        let timeout: Task<Void, Never>
+    }
+
+    private struct PendingPublish {
+        let message: String
+        var waiters: [UUID: Waiter] = [:]
+        var sendTask: Task<Void, Never>?
+    }
+
+    let url: URL
+    private let makeTransport: RelayTransportFactory
+    private let onStateChange: @Sendable () -> Void
+    private let probeTimeout: Duration
+    private let availability = OSAllocatedUnfairLock(initialState: Availability())
+    private let log = Logger(subsystem: AppConstants.loggingSubsystem, category: "relay")
+
+    private var transport: (any RelayTransport)?
+    private var generation: UUID?
+    private var receiveTask: Task<Void, Never>?
+    private var keepaliveTask: Task<Void, Never>?
+    private var probeTask: Task<Void, Never>?
+    private var probeID: UUID?
+    private var openingTimeout: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
+    private var reconnectAttempt = 0
+    private var pending: [String: PendingPublish] = [:]
+
+    nonisolated var state: RelayState { availability.withLock { $0.state } }
+    nonisolated private var isRetired: Bool { availability.withLock { $0.retired } }
+
+    init(
+        url: URL,
+        makeTransport: @escaping RelayTransportFactory = RelayWebSocket.make,
+        probeTimeout: Duration = .seconds(3),
+        onStateChange: @escaping @Sendable () -> Void = {}
+    ) {
+        self.url = url
+        self.makeTransport = makeTransport
+        self.probeTimeout = probeTimeout
+        self.onStateChange = onStateChange
+    }
 
     func connect() {
-        guard !shuttingDown else { return }
-        guard state == .disconnected else { return }
+        guard !isRetired, state == .disconnected else { return }
         reconnectTask?.cancel()
         reconnectTask = nil
-        session?.invalidateAndCancel()
-        session = nil
-        state = .connecting
-        log.debug("connecting to \(self.url.host ?? "?", privacy: .public)")
 
-        let box = SessionBox()
-        sessionBox = box
-        let delegate = Delegate(
-            onOpen: { [weak self] in Task { await self?.handleOpen(from: box) } },
-            onClose: { [weak self] error in Task { await self?.handleClose(error, from: box) } }
+        let generation = UUID()
+        self.generation = generation
+        let socket = makeTransport(
+            url,
+            { [weak self] in Task { await self?.handleOpen(generation) } },
+            { [weak self] in Task { await self?.handleClose(generation) } }
         )
-        // Ephemeral + no caches/cookies avoids 4× NSURLSession disk caches
-        // (httpstorages.sqlite WAL 3–4M each) and cuts ~15–30M resident for 4 relays.
+        transport = socket
+        setState(.connecting)
+        openingTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled else { return }
+            await self?.handleOpeningTimeout(generation)
+        }
+        socket.start()
+    }
+
+    /// Synchronously retires a connection when it leaves the configured pool.
+    nonisolated func retire() {
+        availability.withLock { $0.retired = true }
+    }
+
+    func shutdown() {
+        retire()
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        teardown()
+    }
+
+    /// Probe an apparently healthy socket after wake or a network path change.
+    func reconnectNow() {
+        guard !isRetired else { return }
+        if state == .connected {
+            startProbe()
+            return
+        }
+
+        reconnectAttempt = 0
+        if state == .connecting { teardown() }
+        connect()
+    }
+
+    deinit {
+        openingTimeout?.cancel()
+        receiveTask?.cancel()
+        keepaliveTask?.cancel()
+        probeTask?.cancel()
+        reconnectTask?.cancel()
+        transport?.cancel()
+    }
+
+    /// Covers opening, sending and the response with one deadline per caller.
+    func publish(id eventID: String, messageJSON: String, deadline: Duration = .seconds(3)) async -> PublishResult {
+        let expiresAt = ContinuousClock.now.advanced(by: deadline)
+        let eventID = eventID.lowercased()
+        let waiterID = UUID()
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled, !isRetired, .now < expiresAt else {
+                    continuation.resume(returning: .unreachable)
+                    return
+                }
+
+                let timeout = Task { [weak self] in
+                    try? await ContinuousClock().sleep(until: expiresAt)
+                    guard !Task.isCancelled else { return }
+                    await self?.finishWaiter(waiterID, for: eventID)
+                }
+                let waiter = Waiter(continuation: continuation, deadline: expiresAt, timeout: timeout)
+                pending[eventID, default: PendingPublish(message: messageJSON)].waiters[waiterID] = waiter
+
+                if state == .disconnected { connect() }
+                startSending(eventID)
+            }
+        } onCancel: {
+            Task { await self.finishWaiter(waiterID, for: eventID) }
+        }
+    }
+
+    private func startSending(_ eventID: String) {
+        guard state == .connected, let transport, let generation,
+              let publish = pending[eventID], publish.sendTask == nil else { return }
+
+        let message = publish.message
+        pending[eventID]?.sendTask = Task { [weak self] in
+            guard await self?.canSend(eventID, generation: generation) == true,
+                  !Task.isCancelled else { return }
+            do {
+                try await transport.send(message)
+            } catch {
+                guard !Task.isCancelled else { return }
+                await self?.handleClose(generation)
+            }
+        }
+    }
+
+    private func canSend(_ eventID: String, generation: UUID) -> Bool {
+        guard self.generation == generation, !isRetired else { return false }
+        let now = ContinuousClock.now
+        return pending[eventID]?.waiters.values.contains { now < $0.deadline } == true
+    }
+
+    private func finishWaiter(_ waiterID: UUID, for eventID: String) {
+        guard let waiter = pending[eventID]?.waiters.removeValue(forKey: waiterID) else { return }
+        if pending[eventID]?.waiters.isEmpty == true {
+            pending.removeValue(forKey: eventID)?.sendTask?.cancel()
+        }
+        waiter.timeout.cancel()
+        waiter.continuation.resume(returning: .unreachable)
+    }
+
+    private func finish(_ eventID: String, _ result: PublishResult) {
+        guard let publish = pending.removeValue(forKey: eventID) else { return }
+        publish.sendTask?.cancel()
+        let now = ContinuousClock.now
+        for waiter in publish.waiters.values {
+            waiter.timeout.cancel()
+            waiter.continuation.resume(returning: now < waiter.deadline ? result : .unreachable)
+        }
+    }
+
+    private func setState(_ state: RelayState) {
+        let changed = availability.withLock { availability in
+            guard availability.state != state else { return false }
+            availability.state = state
+            return true
+        }
+        if changed { onStateChange() }
+    }
+
+    private func handleOpen(_ generation: UUID) {
+        guard self.generation == generation, state == .connecting, let transport, !isRetired else { return }
+        openingTimeout?.cancel()
+        openingTimeout = nil
+        reconnectAttempt = 0
+        setState(.connected)
+        startReceiving(from: transport, generation: generation)
+        startKeepalive()
+        for eventID in pending.keys { startSending(eventID) }
+    }
+
+    private func handleOpeningTimeout(_ generation: UUID) {
+        guard state == .connecting else { return }
+        handleClose(generation)
+    }
+
+    private func handleClose(_ generation: UUID, retryImmediately: Bool = false) {
+        guard self.generation == generation else { return }
+        teardown()
+        guard !isRetired else { return }
+
+        if retryImmediately {
+            connect()
+            return
+        }
+
+        let seconds = min(1 << min(reconnectAttempt, 6), 60)
+        reconnectAttempt = min(reconnectAttempt + 1, 6)
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            await self?.connectAfterBackoff()
+        }
+    }
+
+    private func connectAfterBackoff() {
+        guard !Task.isCancelled else { return }
+        connect()
+    }
+
+    private func teardown() {
+        generation = nil
+        openingTimeout?.cancel()
+        openingTimeout = nil
+        receiveTask?.cancel()
+        receiveTask = nil
+        keepaliveTask?.cancel()
+        keepaliveTask = nil
+        probeTask?.cancel()
+        probeTask = nil
+        probeID = nil
+        transport?.cancel()
+        transport = nil
+        for eventID in pending.keys { finish(eventID, .unreachable) }
+        setState(.disconnected)
+    }
+
+    private func startReceiving(from transport: any RelayTransport, generation: UUID) {
+        receiveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    let data = try await transport.receive()
+                    guard await self?.handleMessage(data, generation: generation) == true else { return }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    await self?.handleClose(generation)
+                    return
+                }
+            }
+        }
+    }
+
+    private func handleMessage(_ data: Data, generation: UUID) -> Bool {
+        guard self.generation == generation, !isRetired else { return false }
+        switch RelayMessage.parse(data) {
+        case .ok(let eventID, let accepted, let message):
+            finish(eventID, accepted ? .accepted(message) : .rejected(message))
+        case .notice:
+            log.debug("Received relay NOTICE")
+        default:
+            break
+        }
+        return true
+    }
+
+    private func startKeepalive() {
+        keepaliveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled else { return }
+                await self?.startProbe()
+            }
+        }
+    }
+
+    private func startProbe() {
+        guard let transport, let generation, probeID == nil else { return }
+        let id = UUID()
+        probeID = id
+        probeTask = Task { [weak self, probeTimeout] in
+            try? await Task.sleep(for: probeTimeout)
+            guard !Task.isCancelled else { return }
+            await self?.finishProbe(id, generation: generation, responded: false)
+        }
+        transport.ping { [weak self] responded in
+            Task { await self?.finishProbe(id, generation: generation, responded: responded) }
+        }
+    }
+
+    private func finishProbe(_ id: UUID, generation: UUID, responded: Bool) {
+        guard self.generation == generation, probeID == id else { return }
+        probeTask?.cancel()
+        probeTask = nil
+        probeID = nil
+        if !responded { handleClose(generation, retryImmediately: true) }
+    }
+}
+
+final class RelayWebSocket: RelayTransport, Sendable {
+    private let session: URLSession
+    private let task: URLSessionWebSocketTask
+
+    static func make(
+        _ url: URL, _ onOpen: @escaping @Sendable () -> Void, _ onClose: @escaping @Sendable () -> Void
+    ) -> any RelayTransport {
+        RelayWebSocket(url: url, delegate: Delegate(onOpen: onOpen, onClose: onClose))
+    }
+
+    private init(url: URL, delegate: Delegate) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 10
         configuration.waitsForConnectivity = false
@@ -72,273 +352,37 @@ actor RelayConnection {
         configuration.httpCookieAcceptPolicy = .never
         configuration.urlCredentialStorage = nil
         configuration.httpMaximumConnectionsPerHost = 1
-        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
-        self.session = session
-        let task = session.webSocketTask(with: url)
-        webSocket = task
-        task.resume()
-        startReceiveLoop()
+        session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        task = session.webSocketTask(with: url)
     }
 
-    func shutdown() {
-        shuttingDown = true
-        reconnectTask?.cancel()
-        reconnectTask = nil
-        // Clean deadlines before teardown to ensure no resume-after-cancel.
-        for (_, task) in pendingDeadlines {
-            task.cancel()
-        }
-        pendingDeadlines.removeAll()
-        teardown(error: nil)
-        // Break retain cycle via Delegate → closure → self.
-        session?.invalidateAndCancel()
-        session = nil
-        sessionBox = nil
+    func start() { task.resume() }
+
+    func cancel() {
+        task.cancel(with: .goingAway, reason: nil)
+        session.invalidateAndCancel()
     }
 
-    /// Forces an immediate reconnect attempt (e.g. network came back).
-    func reconnectNow() {
-        guard !shuttingDown else { return }
-        if state == .connected { return }
-        reconnectTask?.cancel()
-        reconnectTask = nil
-        reconnectAttempt = 0
-        if state == .disconnected {
-            connect()
-        } else {
-            // Stuck connecting: tear down and retry fresh.
-            teardown(error: nil)
-            connect()
+    func send(_ message: String) async throws { try await task.send(.string(message)) }
+
+    func receive() async throws -> Data {
+        switch try await task.receive() {
+        case .string(let text): return Data(text.utf8)
+        case .data(let data): return data
+        @unknown default: return Data()
         }
     }
 
-    deinit {
-        session?.invalidateAndCancel()
-    }
-
-    // MARK: - Publishing
-
-    enum PublishResult: Sendable {
-        case accepted(String)
-        case rejected(String)
-        case unreachable
-    }
-
-    /// Sends a signed event and waits for this relay's `OK` response.
-    func publish(id eventID: String, messageJSON: String, deadline: Duration = .seconds(3)) async -> PublishResult {
-        guard await waitUntilConnected(deadline: .seconds(1.5)) else { return .unreachable }
-        guard let webSocket else { return .unreachable }
-
-        do {
-            try await webSocket.send(.string(messageJSON))
-        } catch {
-            log.debug("send failed to \(self.url.host ?? "?", privacy: .public)")
-            return .unreachable
-        }
-
-        return await withCheckedContinuation { (continuation: CheckedContinuation<PublishResult, Never>) in
-            pending[eventID] = continuation
-            scheduleDeadline(for: eventID, deadline)
-        }
-    }
-
-    /// Pending publishes keyed by lowercase event id.
-    private var pending: [String: CheckedContinuation<PublishResult, Never>] = [:]
-
-    private func scheduleDeadline(for eventID: String, _ deadline: Duration) {
-        pendingDeadlines[eventID] = Task { [weak self] in
-            try? await Task.sleep(for: deadline)
-            guard let self, !Task.isCancelled else { return }
-            await self.finish(eventID, .unreachable)
-        }
-    }
-
-    /// Resolves a pending publish exactly once.
-    private func finish(_ eventID: String, _ result: PublishResult) {
-        guard let continuation = pending.removeValue(forKey: eventID) else { return }
-        pendingDeadlines.removeValue(forKey: eventID)?.cancel()
-        continuation.resume(returning: result)
-    }
-
-    // MARK: - Internals: connection events
-
-    /// Identity token so callbacks from an invalidated old session can be
-    /// distinguished from the live one (invalidation fires didCompleteWithError
-    /// asynchronously, which would otherwise tear down the fresh connection).
-    private final class SessionBox: @unchecked Sendable {}
-
-    private var sessionBox: SessionBox?
-
-    private func handleOpen(from box: SessionBox) {
-        guard box === sessionBox, state == .connecting else { return }
-        state = .connected
-        reconnectAttempt = 0
-        log.debug("connected to \(self.url.host ?? "?", privacy: .public)")
-        resumeWaiters(connected: true)
-        startPingLoop()
-        onStateChange?()
-    }
-
-    private func handleClose(_ error: Error?, from box: SessionBox) {
-        guard box === sessionBox, state != .disconnected else { return }
-        log.debug("disconnected from \(self.url.host ?? "?", privacy: .public)")
-        teardown(error: error)
-        scheduleReconnect()
-        onStateChange?()
-    }
-
-    private func teardown(error: Error?) {
-        state = .disconnected
-        pingTask?.cancel()
-        pingTask = nil
-        receiveTask?.cancel()
-        receiveTask = nil
-        webSocket?.cancel(with: .goingAway, reason: nil)
-        webSocket = nil
-        for waiter in openWaiters.drain() {
-            waiter.resume(returning: false)
-        }
-        // Cancel deadline timers to avoid lingering 512KB Task stacks.
-        for (_, task) in pendingDeadlines {
-            task.cancel()
-        }
-        pendingDeadlines.removeAll()
-        for id in Array(pending.keys) {
-            finish(id, .unreachable)
-        }
-        if shuttingDown {
-            onStateChange = nil
-        }
-    }
-
-    private func scheduleReconnect() {
-        guard !shuttingDown else { return }
-        let delay = Self.backoffDelay(attempt: reconnectAttempt)
-        reconnectAttempt += 1
-        reconnectTask = Task { [weak self] in
-            try? await Task.sleep(for: delay)
-            guard let self, !Task.isCancelled else { return }
-            await self.connectAfterBackoff()
-        }
-    }
-
-    private func connectAfterBackoff() {
-        reconnectTask = nil
-        connect()
-    }
-
-    nonisolated private static func backoffDelay(attempt: Int) -> Duration {
-        let seconds = min(UInt64(1) << min(UInt64(attempt), 6), UInt64(60))
-        return .seconds(seconds)
-    }
-
-    // MARK: - Internals: waiting
-
-    /// Waits until the relay is connected or the deadline passes.
-    private func waitUntilConnected(deadline: Duration) async -> Bool {
-        switch state {
-        case .connected:
-            return true
-        case .disconnected where !shuttingDown:
-            connect()
-        default:
-            break
-        }
-        if state == .connected { return true }
-        guard !shuttingDown else { return false }
-
-        return await withTaskGroup(of: Bool.self) { group in
-            group.addTask { await self.suspendUntilOpen() }
-            group.addTask {
-                try? await Task.sleep(for: deadline)
-                return false
-            }
-            let first = await group.next() ?? false
-            group.cancelAll()
-            return first
-        }
-    }
-
-    private func suspendUntilOpen() async -> Bool {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            openWaiters.append(continuation)
-        }
-    }
-
-    private func resumeWaiters(connected: Bool) {
-        for waiter in openWaiters.drain() {
-            waiter.resume(returning: connected)
-        }
-    }
-
-    // MARK: - Internals: I/O loops
-
-    private func startReceiveLoop() {
-        receiveTask = Task { [weak self] in
-            await self?.receiveLoop()
-        }
-    }
-
-    private func receiveLoop() async {
-        while !Task.isCancelled, state != .disconnected, let webSocket {
-            do {
-                let message = try await webSocket.receive()
-                switch message {
-                case .string(let text):
-                    handleMessage(Data(text.utf8))
-                case .data(let data):
-                    handleMessage(Data(data))
-                @unknown default:
-                    break
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                handleClose(error, from: sessionBox ?? SessionBox())
-                return
-            }
-        }
-    }
-
-    private func handleMessage(_ data: Data) {
-        guard let message = RelayMessage.parse(data) else { return }
-        switch message {
-        case .ok(let eventID, let accepted, let relayMessage):
-            let result: PublishResult = accepted ? .accepted(relayMessage) : .rejected(relayMessage)
-            finish(eventID, result)
-        case .notice(let text):
-            log.debug("NOTICE from \(self.url.host ?? "?", privacy: .public): \(text, privacy: .public)")
-        case .ignored:
-            break
-        }
-    }
-
-    private func startPingLoop() {
-        pingTask?.cancel()
-        pingTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: Self.pingInterval)
-                guard let self, !Task.isCancelled else { return }
-                await self.sendPing()
-            }
-        }
-    }
-
-    private func sendPing() {
-        guard state == .connected, let webSocket else { return }
-        let box = sessionBox
-        webSocket.sendPing { [weak self] error in
-            guard error != nil, let box else { return }
-            Task { await self?.handleClose(error, from: box) }
-        }
+    func ping(completion: @escaping @Sendable (Bool) -> Void) {
+        task.sendPing { completion($0 == nil) }
     }
 }
 
 private final class Delegate: NSObject, URLSessionWebSocketDelegate, Sendable {
     private let onOpen: @Sendable () -> Void
-    private let onClose: @Sendable (Error?) -> Void
+    private let onClose: @Sendable () -> Void
 
-    init(onOpen: @escaping @Sendable () -> Void,
-         onClose: @escaping @Sendable (Error?) -> Void) {
+    init(onOpen: @escaping @Sendable () -> Void, onClose: @escaping @Sendable () -> Void) {
         self.onOpen = onOpen
         self.onClose = onClose
     }
@@ -347,15 +391,16 @@ private final class Delegate: NSObject, URLSessionWebSocketDelegate, Sendable {
         onOpen()
     }
 
-    func urlSession(_: URLSession, task _: URLSessionTask, didCompleteWithError error: Error?) {
-        onClose(error)
+    func urlSession(_: URLSession, webSocketTask _: URLSessionWebSocketTask, didCloseWith _: URLSessionWebSocketTask.CloseCode, reason _: Data?) {
+        onClose()
     }
-}
 
-private extension Array {
-    mutating func drain() -> [Element] {
-        let copy = self
-        removeAll()
-        return copy
+    func urlSession(_: URLSession, task _: URLSessionTask, didCompleteWithError _: Error?) {
+        onClose()
+    }
+
+    func urlSession(_: URLSession, task _: URLSessionTask, willPerformHTTPRedirection _: HTTPURLResponse,
+                    newRequest _: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }

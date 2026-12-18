@@ -2,7 +2,13 @@ import Foundation
 import Security
 
 /// Thin wrapper over generic-password Keychain items.
-struct KeychainStore {
+protocol IdentityStore: Sendable {
+    func get(_ account: String) throws -> Data?
+    func set(_ data: Data, account: String) throws
+    func remove(_ account: String)
+}
+
+struct KeychainStore: IdentityStore {
     enum KeychainError: Error {
         case unhandled(OSStatus)
     }
@@ -21,15 +27,17 @@ struct KeychainStore {
         guard status == errSecSuccess else { throw KeychainError.unhandled(status) }
     }
 
-    func get(_ account: String) -> Data? {
+    func get(_ account: String) throws -> Data? {
         var query = baseQuery(account: account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
 
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess else { return nil }
-        return result as? Data
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw KeychainError.unhandled(status) }
+        guard let data = result as? Data else { throw KeychainError.unhandled(errSecDecode) }
+        return data
     }
 
     func remove(_ account: String) {

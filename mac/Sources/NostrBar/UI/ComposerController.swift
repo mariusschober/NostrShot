@@ -1,21 +1,14 @@
 import AppKit
 import SwiftUI
 
-/// Owns the composer panel, its lifecycle, and the publish pipeline.
-///
-/// Publishing is optimistic: ⌘↩ hides the panel immediately and the note is
-/// signed and dispatched in the background. The text is held in `pendingNotes`
-/// until a relay accepts; on total failure it is restored into the composer.
+/// Keep editing synchronous. A signed event must reach local storage before
+/// the editor clears, and delivery never writes into a later draft.
 @MainActor
 final class ComposerController: NSObject, ObservableObject {
     enum Phase: Equatable {
         case idle
-        case failed(String)
-    }
-
-    struct PendingNote {
-        let id = UUID().uuidString
-        let body: String
+        case speechError(String)
+        case message(String)
     }
 
     @Published private(set) var phase: Phase = .idle
@@ -25,28 +18,40 @@ final class ComposerController: NSObject, ObservableObject {
     @Published private(set) var isListening = false
     /// Incremented every time the composer becomes visible; drives refocusing.
     @Published private(set) var focusToken = 0
-    /// Caret to restore on the next focus; consumed by the editor.
-    @Published private(set) var pendingCursor: Int?
+    /// Restore the selection on focus without resetting it on each keypress.
+    @Published private(set) var requestedSelection = NSRange(location: 0, length: 0)
+    private struct Edit {
+        let text: String
+        let selection: NSRange
+    }
+    private var beforeSpeech: Edit?
+    weak var editor: ComposerTextView?
 
-    private let services: AppServices
+    let services: AppServices
     private let panel: ComposerPanel
     private var keyMonitor: Any?
-    private var pendingNotes: [PendingNote] = []
+    private var selection = NSRange(location: 0, length: 0)
+    private var speechTask: Task<Void, Never>?
+    private var insertion: DraftInsertion?
     private var isClosing = false
     private var draftSaveTask: Task<Void, Never>?
-    private lazy var dictation = DictationController()
+    private let dictation: DictationController
 
     /// Called when a publish attempt reveals there is no configured identity.
     var onNeedsSetup: (() -> Void)?
 
     var isVisible: Bool { panel.isVisible }
 
-    init(services: AppServices) {
+    init(services: AppServices, dictation: DictationController = DictationController()) {
+        self.dictation = dictation
         self.services = services
-        text = services.preferences.draftText
+        text = services.notes.state.draft
+        selection.location = max(0, min(services.notes.state.cursor, services.notes.state.draft.utf16.count))
+        requestedSelection = selection
         panel = ComposerPanel(content: NSView())
         super.init()
         let hosting = NSHostingView(rootView: ComposerView(controller: self))
+        hosting.sizingOptions = []
         hosting.frame = NSRect(origin: .zero, size: AppConstants.composerSize)
         panel.contentView = hosting
         panel.setContentSize(AppConstants.composerSize)
@@ -56,41 +61,58 @@ final class ComposerController: NSObject, ObservableObject {
     // MARK: - Visibility
 
     func showOrFocus(prefill: String? = nil) {
-        let wasVisible = isVisible
-        if !wasVisible {
+        if !isVisible {
             positionOnActiveScreen()
-            pendingCursor = prefill == nil ? services.preferences.draftCursor : nil
-        }
-        if let prefill {
-            text = prefill
             phase = .idle
         }
+        if let prefill, !services.signing, !services.notes.unreadable {
+            stopDictation()
+            let previous = Edit(text: text, selection: selection)
+            // A selection hidden by switching to another app is not a visible
+            // replacement target. Keep the existing words when capturing.
+            let target = isVisible ? selection : NSRange(location: NSMaxRange(selection), length: 0)
+            var edit = DraftInsertion(text: text, selection: target)
+            text = edit.update(prefill)
+            selection = NSRange(location: edit.caret, length: 0)
+            remember(previous, name: "Capture")
+            phase = .idle
+        }
+        requestedSelection = selection
         focusToken += 1
         installKeyMonitor()
         bringToFront()
-        if !wasVisible { animateIn() }
     }
 
-    private var cursorSaveTask: Task<Void, Never>?
-
-    /// Persists the caret while the user edits the draft (debounced).
-    func cursorMoved(to location: Int) {
-        guard isVisible, !isListening, !isClosing else { return }
-        cursorSaveTask?.cancel()
-        cursorSaveTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                self?.services.preferences.draftCursor = location
-            }
+    // External edits bypass NSTextView typing. Give each capture or entire
+    // dictation session one reversible step in the same native undo stack.
+    private func remember(_ previous: Edit, name: String) {
+        guard previous.text != text, let manager = panel.undoManager else { return }
+        editor?.breakUndoCoalescing()
+        manager.registerUndo(withTarget: self) { controller in
+            let inverse = Edit(text: controller.text, selection: controller.selection)
+            controller.text = previous.text
+            controller.selection = previous.selection
+            controller.requestedSelection = previous.selection
+            controller.focusToken += 1
+            controller.remember(inverse, name: name)
         }
+        manager.setActionName(name)
+    }
+
+    func selectionChanged(_ range: NSRange) {
+        guard isVisible, !isListening, !isClosing, !services.signing else { return }
+        selection = range
+        scheduleDraftSave()
     }
 
     func hide() {
-        guard isVisible, !isClosing else { return }
+        guard !isClosing else { return }
+        isClosing = true
+        stopDictation()
         flushDraftSave()
         removeKeyMonitor()
-        animateOut()
+        if isVisible { panel.orderOut(nil) }
+        isClosing = false
     }
 
     private func bringToFront() {
@@ -108,33 +130,23 @@ final class ComposerController: NSObject, ObservableObject {
     }
 
     private func handleResignKey() {
-        guard isVisible, !isClosing else { return }
-        flushDraftSave()
-        removeKeyMonitor()
-        panel.orderOut(nil)
-        NSApp.deactivate()
+        guard !isClosing else { return }
+        hide()
     }
 
     private func scheduleDraftSave() {
         draftSaveTask?.cancel()
-        let current = text
         draftSaveTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard let self else { return }
-                // Only write if text hasn't changed again (coalesced)
-                if self.text == current {
-                    self.services.preferences.draftText = current
-                }
-            }
+            do { try await Task.sleep(for: .milliseconds(200)) }
+            catch { return }
+            self?.flushDraftSave()
         }
     }
 
-    private func flushDraftSave() {
+    func flushDraftSave() {
         draftSaveTask?.cancel()
         draftSaveTask = nil
-        services.preferences.draftText = text
+        services.saveDraft(text, cursor: selection.location)
     }
 
     /// Opens centered on the screen the user is working on (screen with mouse).
@@ -151,145 +163,93 @@ final class ComposerController: NSObject, ObservableObject {
         panel.setFrameOrigin(origin)
     }
 
-    // MARK: - Animation
-
-    private var reduceMotion: Bool {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-    }
-
-    private func animateIn() {
-        isClosing = false
-        guard !reduceMotion else { return }
-        panel.alphaValue = 0
-        if let content = panel.contentView {
-            content.wantsLayer = true
-            content.layer?.setAffineTransform(CGAffineTransform(scaleX: 0.98, y: 0.98))
-        }
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.12
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            panel.animator().alphaValue = 1
-        }, completionHandler: { [weak self] in
-            // Completion handlers run on the main thread.
-            MainActor.assumeIsolated {
-                self?.panel.contentView?.layer?.setAffineTransform(.identity)
-            }
-        })
-    }
-
-    private func animateOut() {
-        guard !reduceMotion else {
-            finishClose()
-            return
-        }
-        isClosing = true
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.09
-            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            panel.animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
-                self?.finishClose()
-            }
-        })
-    }
-
-    private func finishClose() {
-        panel.orderOut(nil)
-        panel.alphaValue = 1
-        isClosing = false
-        NSApp.deactivate()
-    }
-
-    // MARK: - Publishing (optimistic)
+    // MARK: - Publishing
 
     func publish() {
-        if isListening { stopDictation() }
-
-        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !services.signing, !services.replacingKey else { return }
+        stopDictation()
+        let original = text
+        let body = original.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
-
-        let note = PendingNote(body: body)
-        pendingNotes.append(note)
-        // Flush draft before clearing to avoid debounce write racing with clear.
-        flushDraftSave()
-        text = ""
-        services.preferences.draftText = ""
-        hide()
-        phase = .idle
-
-        Task { await publishInBackground(note) }
-    }
-
-    private func publishInBackground(_ note: PendingNote) async {
-        guard services.networkMonitor.isSatisfied else {
-            fail(note, "You're offline. Your note is safe here.")
+        let targets = services.relays
+        guard !targets.isEmpty else { return }
+        guard let author = services.account.publicKey, !author.isEmpty else {
+            if services.account == .missing { onNeedsSetup?() }
             return
         }
-        do {
-            let event = try await services.keyManager.signNote(content: note.body)
-            let accepted = await services.relayPool.publish(event)
-            guard accepted else {
-                fail(note, "Couldn't reach a relay. Your note is safe here.")
-                return
-            }
-            pendingNotes.removeAll { $0.id == note.id }
-            services.lastPublishedEvent = event
-            AppSound.play(.success, enabled: services.preferences.playSound)
-        } catch {
-            if await services.keyManager.hasIdentity {
-                fail(note, "Couldn't sign your note. Your text is safe here.")
-            } else {
-                pendingNotes.removeAll { $0.id == note.id }
-                restoreDraft(note.body)
+
+        // Flush only if text has not yet reached disk. The signed event replaces
+        // this draft atomically so a crash on either side leaves a recovery copy.
+        if services.notes.state.draft != original { flushDraftSave() }
+        guard !services.notes.unreadable, services.notes.state.draft == original else { return }
+        services.signing = true
+        Task {
+            defer { services.signing = false }
+            do {
+                let event = try await services.keyManager.signNote(content: body)
+                guard text == original, author == event.pubkey, author == services.account.publicKey,
+                      !services.replacingKey, services.relays == targets else {
+                    phase = .message("Draft or settings changed. Review before publishing.")
+                    return
+                }
+                let note = PendingNote(event: event, destinations: targets)
+                try services.notes.enqueue(note)
+                selection = NSRange(location: 0, length: 0)
+                requestedSelection = selection
+                editor?.breakUndoCoalescing()
+                panel.undoManager?.removeAllActions()
+                text = ""
+                phase = .idle
                 hide()
-                onNeedsSetup?()
+                services.deliver(note)
+            } catch NoteStore.Failure.duplicate {
+                phase = .message("This note is already awaiting confirmation.")
+            } catch {
+                phase = .message("Couldn’t sign or save. Nothing was sent.")
             }
         }
-    }
-
-    private func fail(_ note: PendingNote, _ message: String) {
-        pendingNotes.removeAll { $0.id == note.id }
-        AppSound.play(.failure, enabled: services.preferences.playSound)
-        restoreDraft(note.body)
-        phase = .failed(message)
-        focusToken += 1
-        showOrFocus()
-    }
-
-    /// Puts a failed note back into the editor, preserving anything typed since.
-    private func restoreDraft(_ body: String) {
-        text = DraftRestore.merge(pending: body, current: text)
     }
 
     // MARK: - Dictation
 
     func startDictation() {
-        if isListening {
-            stopDictation()
-            return
-        }
+        if isListening { stopDictation(); return }
+        guard !services.signing, !services.notes.unreadable else { return }
         if !isVisible { showOrFocus() }
+        guard isVisible else { return }
+        beforeSpeech = Edit(text: text, selection: selection)
+        insertion = DraftInsertion(text: text, selection: selection)
         dictation.onUpdate = { [weak self] transcript in
-            guard let self, self.isListening else { return }
-            self.text = transcript
+            guard let self, self.isListening, self.isVisible,
+                  let revised = self.insertion?.update(transcript), let caret = self.insertion?.caret else { return }
+            self.text = revised
+            self.selection = NSRange(location: caret, length: 0)
+            self.requestedSelection = self.selection
         }
         dictation.onUnavailable = { [weak self] message in
-            guard let self else { return }
-            self.isListening = false
-            self.phase = .failed(message)
-            self.focusToken += 1
+            guard let self, self.isListening else { return }
+            self.stopDictation()
+            self.phase = .speechError(message)
         }
+        dictation.onFinished = { [weak self] in self?.stopDictation() }
         phase = .idle
         isListening = true
-        focusToken += 1
-        Task { await dictation.start() }
+        speechTask = Task { [weak self] in
+            guard let self, !Task.isCancelled, self.isListening, self.isVisible else { return }
+            await self.dictation.start()
+        }
     }
 
     func stopDictation() {
         guard isListening else { return }
-        dictation.stop()
         isListening = false
+        speechTask?.cancel()
+        speechTask = nil
+        dictation.stop()
+        insertion = nil
+        if let beforeSpeech { remember(beforeSpeech, name: "Dictation") }
+        beforeSpeech = nil
+        requestedSelection = selection
         focusToken += 1
     }
 
@@ -313,24 +273,19 @@ final class ComposerController: NSObject, ObservableObject {
         guard panel.isKeyWindow, event.window === panel else { return event }
 
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.shift, .capsLock])
-        if event.keyCode == 36, modifiers == [.command] { // ⌘Return
+        // Let the input method finish composing before interpreting Return or Escape.
+        if editor?.hasMarkedText() == true { return event }
+        if event.keyCode == 36, modifiers == [.command], !event.modifierFlags.contains(.shift) { // ⌘Return
             publish()
             return nil
         }
+        if (isListening || services.signing || services.notes.unreadable),
+           modifiers == [.command], event.charactersIgnoringModifiers?.lowercased() == "z" { return nil }
         if event.keyCode == 53, modifiers.isEmpty { // Escape
             stopDictation()
             hide()
             return nil
         }
         return event
-    }
-}
-
-/// Pure merge rule for restoring failed notes; unit-tested.
-enum DraftRestore {
-    static func merge(pending: String, current: String) -> String {
-        let trimmedCurrent = current.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedCurrent.isEmpty { return pending }
-        return pending + "\n\n" + current
     }
 }

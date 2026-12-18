@@ -22,7 +22,7 @@ Sources/NostrBar/
 ├── Storage/
 │   ├── KeychainStore.swift     generic-password wrapper
 │   ├── KeyManager.swift        identity load/import/sign (actor)
-│   └── Preferences.swift       relays + draft (UserDefaults)
+│   └── Preferences.swift       relays and sound defaults, legacy draft migration
 └── UI/
     ├── MenuBarController.swift status item + menu
     ├── ComposerController.swift panel lifecycle, publish pipeline
@@ -49,13 +49,13 @@ NIP-01 requires specific escaping (`\n`, `\"`, `\\`, `\r`, `\t`, `\b`, `\f`) and
 BIP-340 Schnorr signs the 32-byte event id itself (not a re-hash). Caught by tests against official vectors after an initial double-hash bug.
 
 ### Relay model
-One `RelayConnection` actor per relay: disconnected → connecting → connected, exponential backoff (1s→60s cap), 30s keepalive pings, reconnect on network-return and wake-from-sleep (`NWPathMonitor` + `didWakeNotification`). Session callbacks carry an identity token so the invalidated previous session's asynchronous `didCompleteWithError` can never tear down the fresh connection (a subtle reconnect-storm bug). `RelayPool.publish` sends the same signed event to every relay concurrently through a stream that is guaranteed to terminate (countdown box finishes it after the last result); the first positive `OK` resolves success while remaining relays keep broadcasting. Per-publish continuations always resume exactly once (OK / disconnect / deadline).
+One RelayConnection actor owns each relay and tags callbacks with a socket generation. Live status snapshots flow through AsyncStream. A 60-second keepalive and wake probes replace unresponsive sockets. Each caller gets a deadline covering opening, sending and acknowledgment. Duplicate in-flight IDs share one transmission. The pool reports progress on each response and only targets original destinations still configured.
 
 ### Editor ownership
 The `NSTextView` is the source of truth while the user types: `didChangeText` reports upward into the binding and records the reported value; SwiftUI updates only write into the view when the change came from outside (dictation, prefill, draft restore). Writing renders back over newer keystrokes would eat input and reset the caret — a failure mode the ownership rule eliminates by construction.
 
 ### Optimistic close with guaranteed restoration
-⌘↩ hides the panel immediately; the note is signed and dispatched in the background. The body is held in `pendingNotes` until a relay accepts. Total failure (offline fail-fast via `NetworkMonitor`, zero relay `OK`s, or signing error) plays a muted tone, reopens the composer with the note restored — merged below anything the user typed meanwhile (`DraftRestore.merge`, unit-tested) — and shows Retry. Concurrent publishes are supported: rapid-fire notes each resolve independently.
+The composer flushes unpersisted text and asks KeyManager to sign. NoteStore atomically replaces the draft with the signed event and its destinations before the panel closes. The first acceptance removes that pending event. An interrupted or unconfirmed event stays separate from every newer draft. Recovery requires user action. The menu exposes the last acceptance, review and explicit retry.
 
 ### On-device dictation
 A dedicated shortcut (⌃⌥D) opens the composer listening: Apple's `SFSpeechRecognizer` with `requiresOnDeviceRecognition` streams the transcript into the editor. The same key stops, ⌘↩ stops-and-publishes, Esc stops-and-closes. Microphone + speech permissions are requested on first use; nothing is visible in the normal typing interface. The NVIDIA ASR models (Canary/Nemotron) were assessed and deferred: they are NeMo/PyTorch models with no native Swift runtime — a CoreML conversion project — while Apple's stack is native, private, streaming, and free of app-size cost.

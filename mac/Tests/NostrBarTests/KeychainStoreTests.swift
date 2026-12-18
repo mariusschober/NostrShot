@@ -13,16 +13,16 @@ struct KeychainStoreTests {
         let store = makeStore()
         defer { store.remove("account") }
 
-        #expect(store.get("account") == nil)
+        #expect(try store.get("account") == nil)
 
         try store.set(Data("first".utf8), account: "account")
-        #expect(store.get("account") == Data("first".utf8))
+        #expect(try store.get("account") == Data("first".utf8))
 
         try store.set(Data("second".utf8), account: "account")
-        #expect(store.get("account") == Data("second".utf8))
+        #expect(try store.get("account") == Data("second".utf8))
 
         store.remove("account")
-        #expect(store.get("account") == nil)
+        #expect(try store.get("account") == nil)
     }
 }
 
@@ -31,7 +31,9 @@ struct KeychainStoreTests {
 struct KeyManagerTests {
     @Test func startsEmptyThenLoadsAfterImport() async throws {
         let service = "app.nostrbar.tests.km.\(UUID().uuidString)"
-        let manager = KeyManager(keychain: KeychainStore(service: service))
+        let store = KeychainStore(service: service)
+        defer { store.remove(AppConstants.keychainAccount) }
+        let manager = KeyManager(keychain: store)
         await manager.loadStoredIdentity()
         #expect(await !manager.hasIdentity)
 
@@ -45,13 +47,17 @@ struct KeyManagerTests {
     }
 
     @Test func importRejectsGarbage() async {
-        let manager = KeyManager(keychain: KeychainStore(service: "app.nostrbar.tests.km.\(UUID().uuidString)"))
+        let store = KeychainStore(service: "app.nostrbar.tests.km.\(UUID().uuidString)")
+        defer { store.remove(AppConstants.keychainAccount) }
+        let manager = KeyManager(keychain: store)
         await #expect(throws: KeyManager.ImportError.self) { try await manager.importKey("garbage") }
         await #expect(throws: KeyManager.ImportError.self) { try await manager.importKey("") }
     }
 
     @Test func signsFreshEvents() async throws {
-        let manager = KeyManager(keychain: KeychainStore(service: "app.nostrbar.tests.km.\(UUID().uuidString)"))
+        let store = KeychainStore(service: "app.nostrbar.tests.km.\(UUID().uuidString)")
+        defer { store.remove(AppConstants.keychainAccount) }
+        let manager = KeyManager(keychain: store)
         _ = try await manager.importKey(String(repeating: "ef", count: 32))
         let event1 = try await manager.signNote(content: "first")
         let event2 = try await manager.signNote(content: "second")

@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// Loads, stores, and uses the Nostr identity. The private key lives in the
 /// Keychain at rest and in memory only while the app runs. It is never logged.
@@ -8,29 +9,63 @@ actor KeyManager {
         case keychainFailure
     }
 
-    private let keychain: KeychainStore
-    private(set) var identity: NostrIdentity?
+    enum Account: Equatable, Sendable {
+        case loading, missing, denied, locked, unreadable
+        case ready(npub: String, hex: String)
 
-    init(keychain: KeychainStore = KeychainStore(service: AppConstants.keychainService)) {
+        var publicKey: String? {
+            if case .ready(_, let hex) = self { return hex }
+            return nil
+        }
+
+        var label: String {
+            switch self {
+            case .loading: "Opening Keychain…"
+            case .missing: "No account"
+            case .denied: "Keychain access denied"
+            case .locked: "Keychain locked or unavailable"
+            case .unreadable: "Couldn’t read the stored key"
+            case .ready(let npub, _): "\(npub.prefix(12))…\(npub.suffix(6))"
+            }
+        }
+    }
+
+    private let keychain: any IdentityStore
+    private var identity: NostrIdentity?
+
+    init(keychain: any IdentityStore = KeychainStore(service: AppConstants.keychainService)) {
         self.keychain = keychain
     }
 
     /// Loads a stored identity if one exists.
-    func loadStoredIdentity() {
-        guard identity == nil,
-              let data = keychain.get(AppConstants.keychainAccount),
-              let stored = try? Keys.identity(from: data)
-        else { return }
-        identity = stored
+    @discardableResult
+    func loadStoredIdentity() -> Account {
+        do {
+            if identity == nil {
+                guard let data = try keychain.get(AppConstants.keychainAccount) else { return .missing }
+                identity = try Keys.identity(from: data)
+            }
+            guard let identity else { return .unreadable }
+            return .ready(npub: identity.npub, hex: identity.publicKeyHex)
+        } catch KeychainStore.KeychainError.unhandled(let status) {
+            switch status {
+            case errSecAuthFailed, errSecUserCanceled: return .denied
+            case errSecInteractionNotAllowed, errSecNotAvailable: return .locked
+            default: return .unreadable
+            }
+        } catch { return .unreadable }
     }
 
     var hasIdentity: Bool {
         identity != nil
     }
 
-    /// Validates and stores a new key (`nsec…` or hex). Returns the derived npub.
-    @discardableResult
-    func importKey(_ input: String) throws -> String {
+    /// Previews a key without storing it (`nsec…` or hex). Returns the derived npub.
+    func preview(_ input: String) throws -> String {
+        try validated(input).npub
+    }
+
+    private func validated(_ input: String) throws -> NostrIdentity {
         let data: Data
         do {
             data = try Keys.parsePrivateKey(input)
@@ -42,8 +77,14 @@ actor KeyManager {
         guard let newIdentity = try? Keys.identity(from: data) else {
             throw ImportError.invalidKey("This key can't be used.")
         }
+        return newIdentity
+    }
+
+    @discardableResult
+    func importKey(_ input: String) throws -> String {
+        let newIdentity = try validated(input)
         do {
-            try keychain.set(data, account: AppConstants.keychainAccount)
+            try keychain.set(newIdentity.privateKey, account: AppConstants.keychainAccount)
         } catch {
             throw ImportError.keychainFailure
         }
