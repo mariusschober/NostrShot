@@ -24,7 +24,5 @@ class QuickPostTileService : TileService() {
             @Suppress("DEPRECATION")
             startActivityAndCollapse(intent)
         }
-        // Haptic tick
-        try { qsTile?.let { it } } catch (_: Exception) {}
     }
 }

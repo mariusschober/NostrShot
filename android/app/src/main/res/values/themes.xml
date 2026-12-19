@@ -1,6 +1,7 @@
 <resources>
-    <style name="Theme.NostrPost" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@android:color/white</item>
+    <style name="Theme.NostrShot" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@color/window_background_light</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
@@ -8,11 +9,12 @@
     </style>
 
     <!-- Splash theme: icon matches widget glyph, no delay -->
-    <style name="Theme.NostrPost.Splash" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">@android:color/white</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_edit</item>
+    <style name="Theme.NostrShot.Splash" parent="Theme.SplashScreen">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="windowSplashScreenBackground">@color/window_background_light</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
         <item name="windowSplashScreenAnimationDuration">120</item>
-        <item name="postSplashScreenTheme">@style/Theme.NostrPost</item>
-        <item name="windowSplashScreenIconBackgroundColor">@android:color/white</item>
+        <item name="postSplashScreenTheme">@style/Theme.NostrShot</item>
+        <item name="windowSplashScreenIconBackgroundColor">@color/window_background_light</item>
     </style>
 </resources>

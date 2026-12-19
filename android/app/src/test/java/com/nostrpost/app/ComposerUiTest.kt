@@ -1,0 +1,110 @@
+package com.nostrpost.app
+
+import androidx.compose.material3.Surface
+import androidx.compose.ui.platform.LocalView
+import org.robolectric.annotation.GraphicsMode
+import androidx.compose.runtime.*
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import com.nostrpost.app.composer.ComposerScreen
+import com.nostrpost.app.composer.ComposerState
+import com.nostrpost.app.settings.SetupScreen
+import com.nostrpost.app.ui.NostrShotTheme
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w360dp-h720dp")
+class ComposerUiTest {
+    @get:Rule val ui = createComposeRule()
+
+    private lateinit var view: android.view.View
+    private fun capture(file: String) {
+        ui.waitForIdle()
+        val folder = System.getenv("NOSTR_SCREENSHOTS") ?: return
+        val bitmap = ui.runOnIdle {
+            val root = view.rootView
+            android.graphics.Bitmap.createBitmap(root.width, root.height, android.graphics.Bitmap.Config.ARGB_8888)
+                .also { root.draw(android.graphics.Canvas(it)) }
+        }
+        java.io.File(folder, "np-$file.png").outputStream().use {
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
+    }
+
+    @Test fun editAndPreventDoublePublish() {
+        var count = 0
+        ui.setContent {
+            view = LocalView.current
+            var state by remember { mutableStateOf(ComposerState(pubkey = "aa".repeat(32), relays = listOf("wss://test.example"))) }
+            NostrShotTheme {
+                Surface {
+                    ComposerScreen(state, { state = state.copy(content = it) },
+                        { count++; state = state.copy(isPublishing = true) }, {})
+                }
+            }
+        }
+        ui.onNodeWithText("Publish").assertIsNotEnabled()
+        ui.onNode(hasSetTextAction()).assertIsFocused().performTextInput("A quiet morning")
+        capture("compose")
+        ui.onNodeWithText("Publish").assertIsEnabled().performClick()
+        ui.onNodeWithText("Publishing…").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("Settings").assertIsNotEnabled()
+        ui.runOnIdle { check(count == 1) }
+    }
+
+    @Config(sdk = [34], qualifiers = "w480dp-h200dp")
+    @Test fun shortViewportOffersRetryWithDraftIntact() {
+        var retries = 0
+        ui.setContent {
+            view = LocalView.current
+            NostrShotTheme {
+                Surface {
+                    ComposerScreen(ComposerState(content = "Still here", errorMessage = "Offline",
+                        errorAction = com.nostrpost.app.composer.ComposerErrorAction.RETRY),
+                        {}, {}, {}, onRetry = { retries++ })
+                }
+            }
+        }
+        ui.onNodeWithText("Still here").assertIsDisplayed()
+        ui.onNodeWithText("Retry").assertIsDisplayed().performClick()
+        ui.runOnIdle { check(retries == 1) }
+    }
+
+    @Test fun settingsKeepLastRelayAndConfirmReset() {
+        var reset = false
+        ui.setContent {
+            view = LocalView.current
+            NostrShotTheme {
+                Surface {
+                    com.nostrpost.app.settings.SettingsScreen("aa".repeat(32), "local", null,
+                        "Hardware-backed", listOf("wss://relay.example.com?token=hidden"),
+                        {}, {}, {}, {}, {}, { reset = true }, {})
+                }
+            }
+        }
+        capture("settings")
+        ui.onNodeWithText("Remove").performScrollTo().assertIsNotEnabled()
+        ui.onNodeWithText("hidden", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("Reset defaults").performScrollTo().performClick()
+        ui.onNodeWithText("Cancel").performClick()
+        ui.runOnIdle { check(!reset) }
+    }
+
+    @Test fun setupWithoutSignerHasLocalOptions() {
+        ui.setContent {
+            view = LocalView.current
+            NostrShotTheme(darkTheme = true) {
+                Surface { SetupScreen(false, emptyList(), {}, {}, {}, {}) }
+            }
+        }
+        capture("setup")
+        ui.onNodeWithText("Get Amber ↗").assertIsDisplayed()
+        ui.onNodeWithText("Import a private key").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Create a new identity").performScrollTo().assertIsDisplayed()
+    }
+}

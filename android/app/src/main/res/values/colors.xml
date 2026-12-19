@@ -1,3 +1,4 @@
 <resources>
-    <color name="seed">#6B4EFF</color>
+    <color name="window_background_light">#FCFBFF</color>
+    <color name="window_background_dark">#121118</color>
 </resources>

@@ -3,9 +3,14 @@ package com.nostrpost.app.composer
 import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.nostrpost.app.nostr.RelayPublisher
 import com.nostrpost.app.signing.SignerRepository
 import com.nostrpost.app.storage.Preferences
+import com.nostrpost.app.nostr.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,11 +18,34 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
+enum class ComposerErrorAction {
+    /** Transient publish failure: show Retry. */
+    RETRY,
+
+    /** Signing/configuration problem: send the user to Settings. */
+    OPEN_SETTINGS,
+
+    /** Terminal/self-explanatory message: only allow dismissing. */
+    DISMISS
+}
+
+data class PublishedNote(
+    val eventId: String,
+    val noteId: String,
+    val nevent: String,
+    val url: String,
+    val relayHost: String
+)
+
 data class ComposerState(
+    val loaded: Boolean = false,
+    val saved: Boolean = true,
     val content: String = "",
     val isPublishing: Boolean = false,
     val showSuccess: Boolean = false,
+    val publishedNote: PublishedNote? = null,
     val errorMessage: String? = null,
+    val errorAction: ComposerErrorAction = ComposerErrorAction.DISMISS,
     val isSetup: Boolean = false,
     val pubkey: String? = null,
     val relays: List<String> = emptyList()
@@ -25,8 +53,9 @@ data class ComposerState(
 
 sealed class ComposerEffect {
     object CloseApp : ComposerEffect()
-    data class LaunchSignerIntent(val intent: Intent, val contentSnapshot: String) : ComposerEffect()
-    data class ShowMessage(val msg: String) : ComposerEffect()
+    data class LaunchSignerIntent(
+        val intent: Intent
+    ) : ComposerEffect()
 }
 
 class ComposerViewModel(
@@ -42,149 +71,239 @@ class ComposerViewModel(
     val effect: StateFlow<ComposerEffect?> = _effect
 
     private var draftJob: Job? = null
-    private var pendingPublishContent: String? = null
+    private val writes = Mutex()
+    private var beforeLoad = ""
+    private var waitingForSigner: UnsignedEvent? = null
+    private var retryEvent: SignedEvent? = null
+    private var nextDraft = ""
 
     init {
         viewModelScope.launch {
-            // Restore draft and setup info
-            val draft = prefs.draftFlow.first()
-            val isSetup = prefs.isSetupFlow.first()
-            val pubkey = prefs.pubkeyFlow.first()
-            val relays = prefs.relaysFlow.first()
-            _state.value = _state.value.copy(content = draft, isSetup = isSetup, pubkey = pubkey, relays = relays)
-            // Observe setup changes
+            val (draft, pending, setup, pubkey, relays) = prefs.launchState()
+            val merged = mergeSharedText(mergeSharedText(draft, pending), beforeLoad)
+            beforeLoad = ""
+            _state.value = ComposerState(errorMessage = state.value.errorMessage, loaded = true, content = merged, isSetup = setup,
+                pubkey = pubkey, relays = relays, saved = merged == draft)
+            if (merged != draft) saveDraftImmediately()
             launch {
-                prefs.isSetupFlow.collect { isS -> _state.value = _state.value.copy(isSetup = isS) }
+                prefs.isSetupFlow.collect {
+                    if (!it) retryEvent = null
+                    _state.value = state.value.copy(isSetup = it)
+                }
             }
-            launch {
-                prefs.pubkeyFlow.collect { pk -> _state.value = _state.value.copy(pubkey = pk) }
-            }
-            launch {
-                prefs.relaysFlow.collect { r -> _state.value = _state.value.copy(relays = r) }
-            }
+            launch { prefs.pubkeyFlow.collect { _state.value = state.value.copy(pubkey = it) } }
+            launch { prefs.relaysFlow.collect { _state.value = state.value.copy(relays = it) } }
         }
     }
 
     fun onContentChange(new: String) {
-        _state.value = _state.value.copy(content = new, errorMessage = null)
-        // Debounce draft save 300ms
+        if (!state.value.loaded || state.value.isPublishing || state.value.showSuccess) return
+        retryEvent = null
+        _state.value = state.value.copy(content = new, errorMessage = null, saved = false)
         draftJob?.cancel()
         draftJob = viewModelScope.launch {
             delay(300)
-            prefs.setDraft(new)
+            saveDraftImmediately()
         }
-        // immediate save on clear? We'll also save on pause via activity
     }
 
     fun clearEffect() { _effect.value = null }
 
+    fun onSharedText(text: String) {
+        if (text.isBlank()) return
+        if (containsSecret(text)) {
+            _state.value = state.value.copy(errorMessage = "Shared text contained a private key and was ignored.",
+                errorAction = ComposerErrorAction.DISMISS)
+            return
+        }
+        val current = state.value
+        when {
+            !current.loaded -> {
+                beforeLoad = mergeSharedText(beforeLoad, text)
+                return
+            }
+            current.isPublishing -> {
+                // A share is a future note, never part of a request already approved.
+                nextDraft = mergeSharedText(nextDraft, text)
+                _state.value = current.copy(saved = false)
+            }
+            else -> {
+                clearEffect()
+                retryEvent = null
+                _state.value = current.copy(content = mergeSharedText(current.content, text),
+                    saved = false, errorMessage = null, publishedNote = null, showSuccess = false)
+            }
+        }
+        draftJob?.cancel()
+        viewModelScope.launch { saveDraftImmediately() }
+    }
+
+    private fun draftForStorage() = mergeSharedText(state.value.content, nextDraft)
+
+    fun flushDraft() {
+        draftJob?.cancel()
+        viewModelScope.launch { withContext(kotlinx.coroutines.NonCancellable) { saveDraftImmediately() } }
+    }
+
+    private suspend fun saveDraftImmediately(): Boolean = writes.withLock {
+        if (!state.value.loaded || state.value.saved) return@withLock true
+        val text = draftForStorage()
+        if (containsSecret(text)) {
+            failSensitiveDraft()
+            return@withLock false
+        }
+        try {
+            prefs.setDraft(text)
+            if (text == draftForStorage()) {
+                _state.value = state.value.copy(saved = true,
+                    errorMessage = if (state.value.showSuccess) null else state.value.errorMessage)
+            }
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            _state.value = state.value.copy(saved = false,
+                errorMessage = "Could not save your draft. Check available storage.",
+                errorAction = ComposerErrorAction.DISMISS)
+            false
+        }
+    }
+
+    private fun failSensitiveDraft() {
+        _state.value = state.value.copy(
+            errorMessage = "Private key detected. Remove it to save or publish this draft.",
+            errorAction = ComposerErrorAction.DISMISS)
+    }
+
     fun onPublishClicked() {
-        val content = _state.value.content.trim()
-        android.util.Log.i("ComposerVM", "Publish clicked: contentLen=${content.length} isSetup=${_state.value.isSetup}")
-        if (content.isEmpty()) return
-        if (_state.value.isPublishing) return
-        viewModelScope.launch {
-            android.util.Log.i("ComposerVM", "Starting publish len=${content.length}")
-            _state.value = _state.value.copy(isPublishing = true, errorMessage = null)
-            // Decide signer mode
-            val mode = signerRepo.getStoredSignerMode()
-            when (mode) {
+        val current = state.value
+        val content = current.content.trim()
+        if (!current.isSetup || current.isPublishing || current.showSuccess || content.isEmpty()) return
+        if (containsSecret(content)) {
+            failSensitiveDraft()
+            return
+        }
+        draftJob?.cancel()
+        _state.value = current.copy(isPublishing = true, errorMessage = null)
+        runPublish {
+            if (!saveDraftImmediately()) {
+                fail("Could not save the draft. Check available storage and retry.")
+                return@runPublish
+            }
+            val cached = retryEvent
+            if (cached != null && cached.content == content && cached.pubkey == signerRepo.getStoredPubkey()) {
+                publish(cached)
+                return@runPublish
+            }
+            when (signerRepo.getStoredSignerMode()) {
+                "local" -> handleSignature(signerRepo.signLocally(content))
                 "nip55" -> {
-                    // Try background first
-                    val bgResult = signerRepo.tryBackgroundSign(content)
-                    when {
-                        bgResult == null -> {
-                            // Need interactive intent
-                            _state.value = _state.value.copy(isPublishing = false)
-                            val intent = signerRepo.buildSignIntent(content)
-                            if (intent == null) {
-                                _state.value = _state.value.copy(errorMessage = "Signer unavailable. Choose another signing method in Settings.")
-                                pendingPublishContent = null
-                            } else {
-                                pendingPublishContent = content
-                                _effect.value = ComposerEffect.LaunchSignerIntent(intent, content)
-                            }
-                        }
-                        bgResult is SignerRepository.SignOutcome.Signed -> {
-                            handlePublishRelay(bgResult.event)
-                        }
-                        bgResult is SignerRepository.SignOutcome.Cancelled -> {
-                            _state.value = _state.value.copy(isPublishing = false, errorMessage = "Signing cancelled. If Amber still asks PIN, go to Settings → Test one-tap → Fix.")
-                        }
-                        bgResult is SignerRepository.SignOutcome.SignerUnavailable -> {
-                            _state.value = _state.value.copy(isPublishing = false, errorMessage = "Signer unavailable. Reinstall or change signer.")
-                        }
-                        bgResult is SignerRepository.SignOutcome.Error -> {
-                            _state.value = _state.value.copy(isPublishing = false, errorMessage = bgResult.message + " — Settings → Test one-tap")
+                    val signed = signerRepo.tryBackgroundSign(content)
+                    if (signed != null) handleSignature(signed)
+                    else {
+                        val request = signerRepo.buildSignIntent(content)
+                        if (request == null) fail("Signer unavailable.", ComposerErrorAction.OPEN_SETTINGS)
+                        else {
+                            waitingForSigner = request.unsigned
+                            _effect.value = ComposerEffect.LaunchSignerIntent(request.intent)
                         }
                     }
                 }
-                "local" -> {
-                    val result = signerRepo.signLocally(content)
-                    when (result) {
-                        is SignerRepository.SignOutcome.Signed -> handlePublishRelay(result.event)
-                        is SignerRepository.SignOutcome.Error -> _state.value = _state.value.copy(isPublishing = false, errorMessage = result.message)
-                        else -> _state.value = _state.value.copy(isPublishing = false, errorMessage = "Unable to sign.")
-                    }
-                }
-                else -> {
-                    _state.value = _state.value.copy(isPublishing = false, errorMessage = "Not set up. Go to Settings.")
-                }
+                else -> fail("Choose a signer in Settings.", ComposerErrorAction.OPEN_SETTINGS)
             }
         }
     }
 
-    private suspend fun handlePublishRelay(event: com.nostrpost.app.nostr.SignedEvent) {
-        // publish
-        android.util.Log.i("ComposerVM", "handlePublishRelay id=${event.id} pub=${event.pubkey.take(8)}")
-        val relays = prefs.relaysFlow.first()
-        android.util.Log.i("ComposerVM", "Publishing to relays: $relays")
-        val result = relayPublisher.publish(event, relays)
-        if (result.success) {
-            // clear draft
-            prefs.clearDraft()
-            _state.value = _state.value.copy(content = "", isPublishing = false, showSuccess = true)
-            delay(420)
-            _effect.value = ComposerEffect.CloseApp
-        } else {
-            _state.value = _state.value.copy(isPublishing = false, errorMessage = result.error ?: "Couldn't publish. Your post is still here.")
-            // draft preserved (we didn't clear)
-            // keep content
-        }
-    }
-
-    fun onSignerActivityResult(data: Intent?, resultCode: Int, expectedContent: String) {
+    private fun runPublish(block: suspend () -> Unit) {
         viewModelScope.launch {
-            if (resultCode != android.app.Activity.RESULT_OK) {
-                _state.value = _state.value.copy(isPublishing = false, errorMessage = "Signing cancelled.")
-                return@launch
-            }
-            val expectedPubkey = signerRepo.getStoredPubkey() ?: ""
-            val outcome = signerRepo.parseSignResult(data, expectedContent, expectedPubkey)
-            when (outcome) {
-                is SignerRepository.SignOutcome.Signed -> {
-                    _state.value = _state.value.copy(isPublishing = true)
-                    handlePublishRelay(outcome.event)
-                }
-                is SignerRepository.SignOutcome.Cancelled -> {
-                    _state.value = _state.value.copy(isPublishing = false, errorMessage = "Signing cancelled.")
-                }
-                is SignerRepository.SignOutcome.Error -> {
-                    _state.value = _state.value.copy(isPublishing = false, errorMessage = outcome.message)
-                }
-                else -> _state.value = _state.value.copy(isPublishing = false, errorMessage = "Signing failed")
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                fail("Could not finish publishing. Your draft is still here.")
             }
         }
     }
 
-    fun onRetry() {
-        _state.value = _state.value.copy(errorMessage = null)
-        onPublishClicked()
+    fun onSignerActivityResult(data: Intent?, resultCode: Int) {
+        val expected = waitingForSigner ?: return
+        waitingForSigner = null
+        if (resultCode != android.app.Activity.RESULT_OK) {
+            fail("Signing cancelled.", ComposerErrorAction.DISMISS)
+            return
+        }
+        runPublish {
+            handleSignature(withContext(Dispatchers.Default) { signerRepo.parseSignResult(data, expected) })
+        }
     }
 
-    suspend fun saveDraftImmediately() {
-        prefs.setDraft(_state.value.content)
+    private suspend fun handleSignature(result: SignerRepository.SignOutcome) {
+        when (result) {
+            is SignerRepository.SignOutcome.Signed -> publish(result.event)
+            is SignerRepository.SignOutcome.Error -> fail(result.message, ComposerErrorAction.OPEN_SETTINGS)
+            SignerRepository.SignOutcome.Cancelled -> fail("Signing cancelled.", ComposerErrorAction.DISMISS)
+            SignerRepository.SignOutcome.SignerUnavailable -> fail("Signer unavailable.", ComposerErrorAction.OPEN_SETTINGS)
+        }
     }
 
-    fun dismissError() { _state.value = _state.value.copy(errorMessage = null) }
+    private fun fail(message: String, action: ComposerErrorAction = ComposerErrorAction.RETRY) {
+        val merged = nextDraft.isNotBlank()
+        if (merged) retryEvent = null
+        _state.value = state.value.copy(content = draftForStorage(), isPublishing = false,
+            errorMessage = if (merged) "$message Shared text was added. Review the draft before publishing." else message,
+            errorAction = if (merged) ComposerErrorAction.DISMISS else action)
+        nextDraft = ""
+    }
+
+    private suspend fun publish(event: SignedEvent) {
+        // Re-send the exact event on a retry after a lost acknowledgement.
+        retryEvent = event
+        val relays = prefs.relaysFlow.first()
+        val result = withContext(Dispatchers.IO) { relayPublisher.publish(event, relays) }
+        if (!result.success) {
+            fail(result.error ?: "No relay acknowledged this note.")
+            return
+        }
+        retryEvent = null
+        // Never leak private relay paths, query tokens or unpublished destinations in links.
+        val hints = listOfNotNull(result.relay?.takeIf { it in RelayConfig.DEFAULT_RELAYS })
+        val nevent = Nip19.nevent(event.id, hints, event.pubkey, event.kind)
+        val note = PublishedNote(event.id, Nip19.note(event.id), nevent, Nip19.njumpUrl(nevent),
+            PublishErrorFormatter.hostOf(result.relay.orEmpty()))
+        val next = nextDraft
+        nextDraft = ""
+        _state.value = state.value.copy(content = next, saved = false, isPublishing = false,
+            showSuccess = next.isEmpty(), publishedNote = note, errorMessage = null)
+        saveDraftImmediately()
+    }
+
+    fun onDoneAfterPublish() {
+        if (!state.value.showSuccess) return
+        if (state.value.saved) _effect.value = ComposerEffect.CloseApp
+        else {
+            dismissError()
+            flushDraft()
+        }
+    }
+
+    fun onQuickCompose() {
+        if (state.value.showSuccess && state.value.saved) {
+            clearEffect()
+            _state.value = state.value.copy(showSuccess = false, publishedNote = null)
+        }
+    }
+
+    fun onRetry() = onPublishClicked()
+    fun dismissError() { _state.value = state.value.copy(errorMessage = null) }
+}
+
+private val nsecPattern = Regex("nsec1[023456789acdefghjklmnpqrstuvwxyz]{58}", RegexOption.IGNORE_CASE)
+internal fun containsSecret(content: String): Boolean = nsecPattern.containsMatchIn(content)
+
+/** Merge shared text without truncating it or destroying an existing draft. */
+internal fun mergeSharedText(current: String, shared: String): String {
+    val trimmedShared = shared.trim()
+    if (trimmedShared.isEmpty()) return current
+    return if (current.isBlank()) trimmedShared else current.trimEnd() + "\n\n" + trimmedShared
 }

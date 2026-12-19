@@ -1,0 +1,27 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/quick_post"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_panel"
+    android:gravity="center_vertical"
+    android:paddingStart="18dp"
+    android:paddingEnd="7dp">
+    <TextView
+        android:id="@+id/prompt"
+        android:layout_width="0dp"
+        android:layout_weight="1"
+        android:layout_height="wrap_content"
+        android:maxLines="1"
+        android:ellipsize="end"
+        android:layout_marginEnd="5dp"
+        android:text="@string/composer_hint"
+        android:textColor="#F2F0FF"
+        android:textSize="15sp" />
+    <ImageView
+        android:layout_width="42dp"
+        android:layout_height="42dp"
+        android:background="@drawable/quick_action"
+        android:contentDescription="@null"
+        android:padding="10dp"
+        android:src="@drawable/ic_shot" />
+</LinearLayout>

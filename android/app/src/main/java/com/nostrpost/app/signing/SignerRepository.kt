@@ -11,7 +11,9 @@ import com.nostrpost.app.nostr.SignedEvent
 import com.nostrpost.app.nostr.UnsignedEvent
 import com.nostrpost.app.security.AndroidKeystoreSecretStore
 import com.nostrpost.app.storage.Preferences
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
@@ -40,35 +42,30 @@ class SignerRepository(
      * Called after get_public_key Intent returns. Store pubkey + package.
      */
     suspend fun storeNip55Identity(pubkeyHex: String, packageName: String) {
-        prefs.setPubkey(pubkeyHex.lowercase())
-        prefs.setSignerPackage(packageName)
-        prefs.setSignerMode("nip55")
-        prefs.setSetupComplete(true)
+        prefs.setIdentity(pubkeyHex, signerPackage = packageName)
     }
 
-    suspend fun storeLocalIdentity(privHex: String, pubkeyHex: String, protection: String) {
-        // priv already validated
-        val privBytes = Hex.decode(privHex)
-        try {
-            secretStore.storeSecret(privBytes) { lvl ->
-                // will be saved via prefs below
-            }
-        } finally {
-            privBytes.fill(0)
+    /**
+     * Stores an already-validated 32-byte private key. The caller keeps ownership of
+     * [privKey32] and must zero it afterwards.
+     */
+    suspend fun storeLocalIdentity(privKey32: ByteArray, pubkeyHex: String) {
+        require(privKey32.size == 32) { "Private key must be 32 bytes" }
+        require(privKey32.any { it != 0.toByte() }) {
+            "Refusing to store an all-zero private key"
         }
-        prefs.setPubkey(pubkeyHex.lowercase())
-        prefs.setSignerMode("local")
-        prefs.setKeyProtection(protection)
-        prefs.setSetupComplete(true)
-        // Also cache signer package empty
+        var protection = "Unknown"
+        // The real protection level is only knowable after the wrapping key exists.
+        secretStore.storeSecret(privKey32) { lvl -> protection = lvl }
+        prefs.setIdentity(pubkeyHex, protection = protection)
     }
 
     /**
      * Sign via local store (decrypt, sign, clear).
      */
-    suspend fun signLocally(content: String): SignOutcome {
-        return try {
-            val pubkey = getStoredPubkey() ?: return SignOutcome.Error("No pubkey")
+    suspend fun signLocally(content: String): SignOutcome = withContext(Dispatchers.IO) {
+        try {
+            val pubkey = getStoredPubkey() ?: return@withContext SignOutcome.Error("No pubkey")
             val unsigned = EventFactory.createUnsigned(pubkey, content)
             val canonical = EventFactory.canonicalJson(unsigned)
             val id = EventFactory.computeId(canonical)
@@ -78,13 +75,18 @@ class SignerRepository(
                 val sig = NostrCrypto.sign(idBytes, privBytes)
                 val signed = EventFactory.createSigned(unsigned, sig)
                 // verify before return
-                if (!EventVerifier.verify(signed, expectedContent = content, expectedPubkey = pubkey)) {
-                    return SignOutcome.Error("Verification failed after local sign")
+                if (!EventVerifier.verify(signed, unsigned)) {
+                    return@withContext SignOutcome.Error("Verification failed after local sign")
                 }
                 SignOutcome.Signed(signed)
             } finally {
                 privBytes.fill(0)
             }
+        } catch (e: com.nostrpost.app.security.SecretUnavailableException) {
+            Log.w("SignerRepo", "Local key unavailable: ${e.reason}")
+            SignOutcome.Error(
+                e.message ?: com.nostrpost.app.security.AndroidKeystoreSecretStore.REIMPORT_MESSAGE
+            )
         } catch (e: Exception) {
             Log.e("SignerRepo", "Local sign error", e)
             SignOutcome.Error(e.message ?: "Local signing failed")
@@ -94,28 +96,26 @@ class SignerRepository(
     /**
      * Attempt background ContentResolver signing. Null means fallback to Intent needed.
      */
-    suspend fun tryBackgroundSign(content: String): SignOutcome? {
+    suspend fun tryBackgroundSign(content: String): SignOutcome? = withContext(Dispatchers.IO) {
         val mode = getStoredSignerMode()
-        if (mode != "nip55") return null
-        val pubkey = getStoredPubkey() ?: return SignOutcome.Error("No pubkey")
-        val pkg = getStoredSignerPackage() ?: return SignOutcome.Error("No signer package")
+        if (mode != "nip55") return@withContext null
+        val pubkey = getStoredPubkey() ?: return@withContext SignOutcome.Error("No pubkey")
+        val pkg = getStoredSignerPackage() ?: return@withContext SignOutcome.Error("No signer package")
         // check package still installed
-        if (!isPackageInstalled(pkg)) return SignOutcome.SignerUnavailable
+        if (!isPackageInstalled(pkg)) return@withContext SignOutcome.SignerUnavailable
 
         val unsigned = EventFactory.createUnsigned(pubkey, content)
         val eventJsonForSigner = EventFactory.unsignedToSignerJson(unsigned)
         val result = Nip55.tryContentResolverSign(context, eventJsonForSigner, pkg, pubkey)
-        return when (result) {
+        when (result) {
             is SignResult.Success -> {
                 try {
                     val signed = EventFactory.signedEventFromJson(result.signedEventJson)
-                    if (!EventVerifier.verify(signed, expectedContent = content, expectedPubkey = pubkey)) {
-                        return SignOutcome.Error("External signer returned invalid event")
-                    }
-                    // Also verify id matches our computed? Use signed's id
+                    val error = SignerVerification.errorFor(signed, unsigned, result.signature)
+                    if (error != null) return@withContext SignOutcome.Error(error)
                     SignOutcome.Signed(signed)
                 } catch (e: Exception) {
-                    SignOutcome.Error("Malformed signed event from signer: ${e.message}")
+                    SignOutcome.Error("Malformed signed event from signer")
                 }
             }
             is SignResult.Rejected -> SignOutcome.Cancelled
@@ -136,26 +136,31 @@ class SignerRepository(
         } catch (_: Exception) { false }
     }
 
+    /** The exact unsigned event plus the Intent that asks the signer to sign it. */
+    data class SignRequest(val intent: android.content.Intent, val unsigned: UnsignedEvent)
+
     /**
      * Build intent for interactive signing (to be launched via registerForActivityResult).
+     * The caller keeps [SignRequest.unsigned] and verifies the response against it.
      */
-    suspend fun buildSignIntent(content: String): android.content.Intent? {
-        val pubkey = getStoredPubkey() ?: return null
-        val pkg = getStoredSignerPackage() ?: return null
-        if (!isPackageInstalled(pkg)) return null
+    suspend fun buildSignIntent(content: String): SignRequest? = withContext(Dispatchers.IO) {
+        val pubkey = getStoredPubkey() ?: return@withContext null
+        val pkg = getStoredSignerPackage() ?: return@withContext null
+        if (!isPackageInstalled(pkg)) return@withContext null
         val unsigned = EventFactory.createUnsigned(pubkey, content)
         val eventJson = EventFactory.unsignedToSignerJson(unsigned)
         // Use id as extra for correlation (optional)
         val id = EventFactory.computeId(EventFactory.canonicalJson(unsigned))
-        return Nip55.createSignEventIntent(eventJson, pubkey, pkg, id)
+        val intent = Nip55.createSignEventIntent(eventJson, pubkey, pkg, id)
+        SignRequest(intent, unsigned)
     }
 
     /**
-     * Parse result from sign_event Intent.
+     * Parse result from sign_event Intent and require it to match [expected] exactly.
      */
-    fun parseSignResult(data: android.content.Intent?, expectedContent: String, expectedPubkey: String): SignOutcome {
+    fun parseSignResult(data: android.content.Intent?, expected: UnsignedEvent): SignOutcome {
         if (data == null) return SignOutcome.Error("No data from signer")
-        val rejected = data.getStringExtra("rejected") ?: data.getStringExtra("rejected".lowercase())
+        val rejected = data.getStringExtra("rejected")
         // Some implementations use boolean extra?
         val rejectedBool = data.getBooleanExtra("rejected", false)
         if (rejectedBool || rejected == "true") return SignOutcome.Cancelled
@@ -168,17 +173,11 @@ class SignerRepository(
         }
         return try {
             val signed = EventFactory.signedEventFromJson(eventJson)
-            if (!EventVerifier.verify(signed, expectedContent = expectedContent, expectedPubkey = expectedPubkey)) {
-                return SignOutcome.Error("Signer verification failed")
-            }
-            // sig should match signed.sig
-            if (!signed.sig.equals(sig, ignoreCase = true)) {
-                Log.w("SignerRepo", "Signature mismatch between result and event.sig")
-                // Still accept if event verifies
-            }
+            val error = SignerVerification.errorFor(signed, expected, sig)
+            if (error != null) return SignOutcome.Error(error)
             SignOutcome.Signed(signed)
         } catch (e: Exception) {
-            SignOutcome.Error("Failed to parse signed event: ${e.message}")
+            SignOutcome.Error("Failed to parse signed event")
         }
     }
 
@@ -187,21 +186,19 @@ class SignerRepository(
         val pubkey = data.getStringExtra("result") // spec says result
         // Some signers return pubkey via "result" extra, package via "package"
         val pkg = data.getStringExtra("package")
-        if (pubkey.isNullOrBlank() || pkg.isNullOrBlank()) {
-            // Try alternative keys? log extras
-            Log.w("SignerRepo", "get_public_key missing fields: pubkey=$pubkey pkg=$pkg extras=${data.extras?.keySet()}")
-            return null
-        }
-        // Validate hex length
-        if (pubkey.length != 64 || !pubkey.matches(Regex("[0-9a-fA-F]{64}"))) {
-            Log.w("SignerRepo", "Invalid pubkey from signer: $pubkey")
-            return null
-        }
+        if (pubkey == null || !NostrCrypto.isValidPubHex(pubkey) || pkg.isNullOrBlank()) return null
+        if (pkg !in Nip55.getSignerPackages(context)) return null
         return Pair(pubkey.lowercase(), pkg)
     }
 
+    /**
+     * Remove the current identity. The draft and relay list are intentionally preserved:
+     * switching signers must not discard an unpublished note or a curated relay set.
+     */
     suspend fun clearIdentity() {
-        prefs.clearAll()
-        try { secretStore.clearSecret() } catch (_: Exception) {}
+        withContext(kotlinx.coroutines.NonCancellable) {
+            if (getStoredSignerMode() == "local") secretStore.clearSecret()
+            prefs.clearIdentityOnly()
+        }
     }
 }

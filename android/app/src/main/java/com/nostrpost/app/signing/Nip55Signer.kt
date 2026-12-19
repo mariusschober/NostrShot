@@ -30,6 +30,23 @@ object Nip55 {
         return infos.isNotEmpty()
     }
 
+    fun getSignerLabel(context: Context, packageName: String): String {
+        return try {
+            val info = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getApplicationInfo(
+                    packageName,
+                    PackageManager.ApplicationInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getApplicationInfo(packageName, 0)
+            }
+            context.packageManager.getApplicationLabel(info).toString()
+        } catch (_: Exception) {
+            packageName.substringAfterLast('.')
+        }
+    }
+
     fun getSignerPackages(context: Context): List<String> {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("nostrsigner:"))
         val infos = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
@@ -74,21 +91,16 @@ object Nip55 {
     /**
      * Try ContentResolver background signing. Returns SignedJson or null if needs Intent fallback.
      * Caller must hold pubkeyHex + signerPackage.
-     * FIX: Amber's SignerProvider reads projection (2nd param), not selectionArgs, and expects npub.
-     * We now send projection = [eventJson, "", npub] and handle both "result" and "signature" columns.
+     * FIX: Amber's SignerProvider reads projection (2nd param), not selectionArgs, and expects the current user.
+     * We now send projection = [eventJson, "", pubkeyHex] and handle both "result" and "signature" columns.
      */
     fun tryContentResolverSign(context: Context, eventJson: String, signerPackage: String, pubkeyHex: String): SignResult? {
         return try {
             val uri = Uri.parse("content://$signerPackage.SIGN_EVENT")
-            // Convert hex pubkey to npub for Amber compatibility (Amber's parsePubKey handles hex too, but npub is canonical)
-            val npub = try {
-                com.nostrpost.app.nostr.Bech32.toNpub(pubkeyHex.lowercase())
-            } catch (_: Exception) {
-                pubkeyHex.lowercase()
+            if (context.packageManager.resolveContentProvider(uri.authority!!, 0)?.packageName != signerPackage) {
+                return null
             }
-            // NIP-55 spec example passes listOf(eventJson, "", loggedInUserPubkey) as projection
-            // Amber's SignerProvider passes projection directly to SignerProviderQuery (not selectionArgs)
-            val projection = arrayOf(eventJson, "", npub)
+            val projection = arrayOf(eventJson, "", pubkeyHex.lowercase())
             val cursor = context.contentResolver.query(uri, projection, null, null, null)
             cursor?.use { c ->
                 if (c.count == 0) {
@@ -138,7 +150,7 @@ object Nip55 {
                 null
             }
         } catch (e: Exception) {
-            Log.w(TAG, "ContentResolver error: ${e.message}")
+            Log.w(TAG, "Signer query unavailable")
             null
         }
     }

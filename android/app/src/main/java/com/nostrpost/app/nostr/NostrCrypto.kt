@@ -15,7 +15,7 @@ object NostrCrypto {
 
     fun pubkeyFromPriv(privHex: String): String {
         val priv = Hex.decode(privHex)
-        return pubkeyFromPrivBytes(priv)
+        return try { pubkeyFromPrivBytes(priv) } finally { priv.fill(0) }
     }
 
     fun pubkeyFromPrivBytes(priv: ByteArray): String {
@@ -27,12 +27,6 @@ object NostrCrypto {
         return Hex.encode(xOnly)
     }
 
-    fun signId(idHex: String, privHex: String): String {
-        val id = Hex.decode(idHex)
-        val priv = Hex.decode(privHex)
-        return sign(id, priv)
-    }
-
     fun sign(hash32: ByteArray, priv: ByteArray): String {
         require(hash32.size == 32)
         require(priv.size == 32)
@@ -42,16 +36,6 @@ object NostrCrypto {
         val sig = secp.signSchnorr(hash32, priv, aux)
         require(sig.size == 64)
         return Hex.encode(sig)
-    }
-
-    // Variant that zeroes priv after use - caller should manage
-    fun signWithClear(hash32: ByteArray, priv: ByteArray): String {
-        try {
-            return sign(hash32, priv)
-        } finally {
-            // Caller can clear; we also clear here after copy?
-            // We don't clear here to allow test reuse; LocalSigner will clear.
-        }
     }
 
     fun verify(idHex: String, pubkeyHex: String, sigHex: String): Boolean {
@@ -72,15 +56,13 @@ object NostrCrypto {
         if (!Hex.isValidHex(hex, 32)) return false
         return try {
             val b = Hex.decode(hex)
-            Secp256k1.get().secKeyVerify(b)
+            try { Secp256k1.get().secKeyVerify(b) } finally { b.fill(0) }
         } catch (_: Exception) { false }
     }
 
-    fun isValidPubHex(hex: String): Boolean {
-        if (!Hex.isValidHex(hex, 32)) return false
-        return try {
-            // Try to parse via verification of dummy? We'll just check length
-            true
-        } catch (_: Exception) { false }
-    }
+    /**
+     * A pubkey is exactly 64 hex characters. Both cases are accepted, matching [Hex.decode],
+     * which lowercases before decoding.
+     */
+    fun isValidPubHex(hex: String): Boolean = Hex.isValidHex(hex, 32)
 }

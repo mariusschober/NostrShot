@@ -3,7 +3,7 @@
     <shortcut
         android:shortcutId="new_post"
         android:enabled="true"
-        android:icon="@drawable/ic_edit"
+        android:icon="@mipmap/ic_launcher"
         android:shortcutShortLabel="@string/shortcut_new_post"
         android:shortcutLongLabel="@string/shortcut_new_post_long">
         <intent

@@ -1,3 +1,4 @@
-# Keep nostr models
--keep class com.nostrpost.app.** { *; }
--dontwarn org.bouncycastle.**
+# This ViewModel is instantiated by the default AndroidX factory.
+-keepclassmembers class com.nostrpost.app.settings.CreateIdentityViewModel {
+    public <init>();
+}

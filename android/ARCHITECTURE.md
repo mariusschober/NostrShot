@@ -1,6 +1,6 @@
-# ARCHITECTURE.md — Nostr Post
+# ARCHITECTURE.md — Nostr Shot
 
-Minimal native Android publishing appliance. Kotlin, Compose, Glance, OkHttp, DataStore, secp256k1.
+Minimal native Android publishing appliance. Kotlin, Compose, RemoteViews, OkHttp, DataStore, secp256k1.
 
 ## Why NIP-55 is preferred
 
@@ -27,7 +27,7 @@ Manifest:
 ## Intent vs Content Resolver
 
 - **Intent** (`nostrsigner:<payload>?type=...`): foreground, user approves each time, result via `registerForActivityResult` extras `result` (pubkey/sig), `event` (signed JSON), `package`, `rejected`.
-- **ContentResolver** (`content://<pkg>.SIGN_EVENT` query selectionArgs `[eventJson, "", pubkey]`): background, only if user checked “remember my choice”. Returns cursor with `result`, `event` columns, or null/rejected. Must not fallback to Intent if `rejected` column present.
+- **ContentResolver** (`content://<pkg>.SIGN_EVENT` query projection `[eventJson, "", pubkey]`): background, only if user checked “remember my choice”. Returns cursor with `result`, `event` columns, or null/rejected. Must not fallback to Intent if `rejected` column present.
 
 Flow:
 
@@ -43,14 +43,14 @@ Only `sign_event` for kind 1 requested. Not `nip04/44`, not arbitrary kinds. Lea
 
 - Secret: 32 bytes. Encrypted `AES/GCM/NoPadding` with 12-byte IV, tag 128 bits. Ciphertext `iv||ciphertext+tag`.
 - Wrapping key: `KeyGenParameterSpec` `AES 256`, `BLOCK_MODE_GCM`, `ENCRYPTION_PADDING_NONE`, `RANDOMIZED_REQUIRED true`, `USER_AUTH_REQUIRED false` (fast mode — device unlocked sufficient). StrongBox attempted via `setIsStrongBoxBacked(true)` if `FEATURE_STRONGBOX_KEYSTORE` present; fallback to TEE.
-- Storage: `files/nostr_secret.enc` private, excluded from `backup_rules.xml` / `data_extraction_rules.xml` (both cloud and device-transfer).
+- Storage: `files/nostr_secret.enc` private, excluded by disabled backups and `data_extraction_rules.xml` (both cloud and device-transfer).
 - Lifetime: decrypted only inside `signLocally`, `fill(0)` after, not in ViewModel/Compose state, not logged.
 
 Limitation: app process briefly holds plaintext; external signer preferred.
 
 ## Why AES wrapping not direct secp256k1 in Keystore
 
-Current Android Keystore (API 36) supports RSA, EC (P-256, P-384), AES, HMAC — not secp256k1 Schnorr. No `KeyProperties` for Schnorr. Therefore custom Nostr signing via BouncyCastle/secp256k1 library requires plaintext key in process. Wrapping via Keystore is explicit, auditable, hardware-backed when possible.
+Current Android Keystore (API 36) supports RSA, EC (P-256, P-384), AES, HMAC — not secp256k1 Schnorr. No `KeyProperties` for Schnorr. Therefore custom Nostr signing via libsecp256k1 library requires plaintext key in process. Wrapping via Keystore is explicit, auditable, hardware-backed when possible.
 
 ## StrongBox fallback
 
@@ -59,8 +59,7 @@ Attempt StrongBox if feature present, else TEE. Catch `StrongBoxUnavailableExcep
 ## Relay publishing
 
 - OkHttp WebSocket per relay, `send(["EVENT", eventJson])`, await `["OK", id, true/false, msg]`
-- Concurrent via `async(Dispatchers.IO)` per relay, `CompletableDeferred` with `Mutex` for firstSuccess.
-- Timeout `8000 ms` per relay + global `withTimeout(8500)`. Success = at least one true with matching id.
+- Structured IO coroutines report results through a channel. Each connection has an eight-second timeout. The first matching acceptance or duplicate acknowledgement cancels remaining attempts.
 - No persistent service, no subscriptions. Sockets closed after first success or timeout.
 
 ## No persistent service
@@ -69,21 +68,17 @@ No foreground service, no WorkManager. Connections only during publish. User val
 
 ## Widget
 
-Jetpack Glance 1.1.1:
+QuickPostWidgetReceiver uses four RemoteViews layouts. Android 12+ launchers can pick by size. Hosts reporting only minimum and maximum bounds get orientation-specific views. Updates happen on placement, resize and transitions between empty and nonempty persisted drafts. The only action is an explicit immutable PendingIntent that opens MainActivity. No draft or key text is included.
 
-- `QuickPostWidget: GlanceAppWidget` `SizeMode.Exact`, `QuickPostWidgetReceiver`
-- `widget_info.xml` (40dp min, resize horizontal, period 0)
-- Layout: Box `ColorProvider` background, Text glyph "✎" + "Post", `clickable(actionStartActivity(Intent(ctx, MainActivity::class.java).putExtra("quick_compose", true)))`
-- Themed via Material You (single purple for now, white text), light/dark adaptation via `ColorProvider`.
-- No editor in widget (RemoteViews limit); widget is shutter button only.
+Quick entry uses a translucent window with a native EditText. It shares the single task, ComposerViewModel, draft writer, signer result handlers and relay acknowledgement logic of the full editor. The quick path defers Compose until expansion or setup. Shared text goes to the full editor. No system overlay permission is required.
 
 ## Draft
 
-DataStore `Preferences` `KEY_DRAFT`. Debounced 300ms from `snapshotFlow`, plus `onPause` immediate save. Single draft, cleared on publish success. Survives rotation/process death.
+DataStore `Preferences` `KEY_DRAFT`. The ViewModel serializes writes, debounces edits by 300 ms and flushes on pause and before signing. Only a confirmed publish clears the submitted draft. A share received during delivery is kept separately until the outcome is known.
 
 ## Crypto choice
 
-- `fr.acinq.secp256k1:secp256k1-kmp:0.15.0` + `jni-android`/`jni-jvm` — proven BIP340 via libsecp256k1 JNI, smaller than full Nostr library (e.g., Quartz) but correct. Alternatives considered: `xyz.tcheeric:nostr-java` (Java 21+, heavy), `com.vitorpamplona.quartz` (large, transitive jackson). Choice: focused secp256k1 + tiny custom NIP-01/19 code (Hex, Bech32 ~150 LOC, canonical JSON, sha256, sign/verify). Documented, auditable, minimal.
+- `fr.acinq.secp256k1:secp256k1-kmp:0.24.0` + `jni-android`/`jni-jvm` — proven BIP340 via libsecp256k1 JNI, smaller than full Nostr library (e.g., Quartz) but correct. Alternatives considered: `xyz.tcheeric:nostr-java` (Java 21+, heavy), `com.vitorpamplona.quartz` (large, transitive jackson). Choice: focused secp256k1 + tiny custom NIP-01/19 code (Hex, Bech32 ~150 LOC, canonical JSON, sha256, sign/verify). Documented, auditable, minimal.
 - Bech32: manual BIP-173 for nsec/npub.
 - JSON: `org.json` + manual canonical serialization `[0, pubkey, created_at, kind, tags, content]` with escaping.
 
@@ -92,12 +87,11 @@ DataStore `Preferences` `KEY_DRAFT`. Debounced 300ms from `snapshotFlow`, plus `
 - No DB, no DI, no startup network/signer handshake before first frame.
 - `enableEdgeToEdge`, `WindowInsets.imePadding`, focusRequester requests focus + keyboard via `adjustResize`.
 - Typing smooth: recomposition minimal, draft debounce.
-- Measured warm start: widget tap → usable field <300 ms (emulator, Pixel 7).
 
 ## Navigation
 
-States: Setup → Composer → Settings (no drawer, no tabs). Settings via gear icon (alpha 0.4) in composer top-end.
+States: Setup → Composer → Settings (no drawer, no tabs). Settings via gear icon in composer top-end.
 
 ## Permissions
 
-Only `INTERNET`. Plus declarative `queries` for nostrsigner (not runtime).
+The app declares INTERNET and ACCESS_NETWORK_STATE. Plus declarative `queries` for nostrsigner (not runtime).
