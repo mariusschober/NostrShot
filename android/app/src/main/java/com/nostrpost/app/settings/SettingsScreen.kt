@@ -37,7 +37,9 @@ fun SettingsScreen(
     onAddRelay: (String) -> Unit,
     onRemoveRelay: (String) -> Unit,
     onResetRelays: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    defaultQuality: com.nostrpost.app.media.MediaQuality = com.nostrpost.app.media.MediaQuality.ADAPTIVE,
+    onQuality: (com.nostrpost.app.media.MediaQuality) -> Unit = {}
 ) {
     var addRelayText by remember { mutableStateOf("") }
     val normalizedRelayInput = RelayConfig.normalizeOrNull(addRelayText)
@@ -172,6 +174,19 @@ fun SettingsScreen(
                             Text(stringResource(R.string.settings_remove_key))
                         }
                     }
+                }
+            }
+        }
+
+        item {
+            GlassPanel(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(stringResource(R.string.quality_title), style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    com.nostrpost.app.composer.QualityPicker(defaultQuality, onQuality)
+                    Text(stringResource(R.string.quality_hint), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }

@@ -1,6 +1,9 @@
 package com.nostrpost.app.composer
 
 import android.content.Intent
+import android.content.Context
+import android.net.Uri
+import com.nostrpost.app.media.*
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nostrpost.app.signing.SignerRepository
@@ -48,7 +51,13 @@ data class ComposerState(
     val errorAction: ComposerErrorAction = ComposerErrorAction.DISMISS,
     val isSetup: Boolean = false,
     val pubkey: String? = null,
-    val relays: List<String> = emptyList()
+    val relays: List<String> = emptyList(),
+    val media: Attachment? = null,
+    val preparing: Boolean = false,
+    val defaultQuality: MediaQuality = MediaQuality.ADAPTIVE,
+    val pendingQuality: MediaQuality? = null,
+    val uploaded: Boolean = false,
+    val uploadPercent: Int? = null
 )
 
 sealed class ComposerEffect {
@@ -61,7 +70,8 @@ sealed class ComposerEffect {
 class ComposerViewModel(
     private val prefs: Preferences,
     private val signerRepo: SignerRepository,
-    private val relayPublisher: RelayPublisher
+    private val relayPublisher: RelayPublisher,
+    private val upload: suspend (Attachment, SignedEvent, (Int) -> Unit) -> String = Blossom::upload
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(ComposerState())
@@ -82,7 +92,7 @@ class ComposerViewModel(
             val (draft, pending, setup, pubkey, relays) = prefs.launchState()
             val merged = mergeSharedText(mergeSharedText(draft, pending), beforeLoad)
             beforeLoad = ""
-            _state.value = ComposerState(errorMessage = state.value.errorMessage, loaded = true, content = merged, isSetup = setup,
+            _state.value = state.value.copy(errorMessage = state.value.errorMessage, loaded = true, content = merged, isSetup = setup,
                 pubkey = pubkey, relays = relays, saved = merged == draft)
             if (merged != draft) saveDraftImmediately()
             launch {
@@ -92,6 +102,7 @@ class ComposerViewModel(
                 }
             }
             launch { prefs.pubkeyFlow.collect { _state.value = state.value.copy(pubkey = it) } }
+            launch { prefs.qualityFlow.collect { _state.value = state.value.copy(defaultQuality = it) } }
             launch { prefs.relaysFlow.collect { _state.value = state.value.copy(relays = it) } }
         }
     }
@@ -175,10 +186,90 @@ class ComposerViewModel(
             errorAction = ComposerErrorAction.DISMISS)
     }
 
+    private var preparation: Job? = null
+    private var uploaded: String? = null
+    private var mediaAuthor: String? = null
+
+    // Hold the original only while the editor owns the attachment. Never feed an
+    // earlier lossy export back to the encoder, even after a configuration change.
+    private class Source(val app: Context, val uri: Uri, val capture: java.io.File?)
+    private var source: Source? = null
+
+    fun attach(context: Context, uri: Uri, capture: java.io.File? = null) {
+        val current = state.value
+        if (current.isPublishing || current.preparing || current.media != null || current.showSuccess) {
+            capture?.delete()
+            return
+        }
+        source = Source(context.applicationContext, uri, capture)
+        renderMedia(null)
+    }
+
+    fun selectQuality(quality: MediaQuality) {
+        val current = state.value
+        if (current.isPublishing || current.uploaded || current.pendingQuality == quality) return
+        if (current.media?.quality == quality) {
+            preparation?.cancel()
+            _state.value = current.copy(preparing = false, pendingQuality = null)
+            return
+        }
+        renderMedia(quality)
+    }
+
+    private fun renderMedia(override: MediaQuality?) {
+        val input = source ?: return
+        val old = state.value.media
+        val previous = preparation
+        previous?.cancel()
+        _state.value = state.value.copy(preparing = true, pendingQuality = override, errorMessage = null)
+        preparation = viewModelScope.launch {
+            try {
+                previous?.join()
+                val quality = override ?: prefs.qualityFlow.first()
+                _state.value = state.value.copy(pendingQuality = quality)
+                val item = prepare(input.app, input.uri, quality)
+                retryEvent = null
+                old?.file?.delete()
+                _state.value = state.value.copy(preparing = false, pendingQuality = null, media = item)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (old == null) releaseSource()
+                _state.value = state.value.copy(preparing = false, pendingQuality = null,
+                    errorMessage = if (old != null) "Could not change quality. Your previous version is still attached."
+                    else "Could not safely prepare this file. Try a smaller photo or H.264/HEVC video with AAC audio under 150 MB.",
+                    errorAction = ComposerErrorAction.DISMISS)
+            }
+        }
+    }
+
+    private fun releaseSource() {
+        source?.capture?.delete()
+        source = null
+    }
+
+    fun removeMedia() {
+        if (state.value.isPublishing) return
+        preparation?.cancel()
+        releaseSource()
+        state.value.media?.file?.delete()
+        retryEvent = null
+        uploaded = null
+        mediaAuthor = null
+        _state.value = state.value.copy(media = null, uploaded = false, preparing = false, pendingQuality = null, errorMessage = null)
+    }
+
+    override fun onCleared() {
+        preparation?.cancel()
+        releaseSource()
+        state.value.media?.file?.delete()
+        super.onCleared()
+    }
+
     fun onPublishClicked() {
         val current = state.value
         val content = current.content.trim()
-        if (!current.isSetup || current.isPublishing || current.showSuccess || content.isEmpty()) return
+        if (!current.loaded || !current.isSetup || current.isPublishing || current.showSuccess || current.preparing || (content.isEmpty() && current.media == null)) return
         if (containsSecret(content)) {
             failSensitiveDraft()
             return
@@ -190,27 +281,58 @@ class ComposerViewModel(
                 fail("Could not save the draft. Check available storage and retry.")
                 return@runPublish
             }
-            val cached = retryEvent
-            if (cached != null && cached.content == content && cached.pubkey == signerRepo.getStoredPubkey()) {
-                publish(cached)
-                return@runPublish
+            val item = current.media
+            if (item != null) {
+                if (current.relays.isEmpty()) {
+                    fail("Choose a relay before uploading.", ComposerErrorAction.OPEN_SETTINGS)
+                    return@runPublish
+                }
+                val author = signerRepo.getStoredPubkey()
+                if (author == null || current.pubkey != author || (mediaAuthor != null && mediaAuthor != author)) {
+                    fail("Account changed. Remove and reattach this file.", ComposerErrorAction.DISMISS)
+                    return@runPublish
+                }
+                mediaAuthor = author
+                if (uploaded == null) {
+                    sign("Upload media", Blossom.KIND, Blossom.authorization(item.hash, System.currentTimeMillis()/1000))
+                    return@runPublish
+                }
             }
-            when (signerRepo.getStoredSignerMode()) {
-                "local" -> handleSignature(signerRepo.signLocally(content))
-                "nip55" -> {
-                    val signed = signerRepo.tryBackgroundSign(content)
-                    if (signed != null) handleSignature(signed)
+            signNote()
+        }
+    }
+
+    private suspend fun signNote() {
+        val item = state.value.media
+        val caption = state.value.content.trim()
+        val url = uploaded
+        val content = if (item == null) caption else listOf(caption, requireNotNull(url))
+            .filter { it.isNotBlank() }.joinToString("\n\n")
+        val tags = if (item == null) emptyList() else listOf(listOf(
+            "imeta", "url $url", "m ${item.mime}", "x ${item.hash}", "size ${item.size}", "dim ${item.dimensions}"
+        ))
+        val cached = retryEvent
+        if (cached != null && cached.content == content && cached.tags == tags &&
+            cached.pubkey == signerRepo.getStoredPubkey()) publish(cached)
+        else sign(content, 1, tags)
+    }
+
+    private suspend fun sign(content: String, kind: Int, tags: List<List<String>>) {
+        when (signerRepo.getStoredSignerMode()) {
+            "local" -> handleSignature(signerRepo.signLocally(content, kind, tags))
+            "nip55" -> {
+                val signed = signerRepo.tryBackgroundSign(content, kind, tags)
+                if (signed != null) handleSignature(signed)
+                else {
+                    val request = signerRepo.buildSignIntent(content, kind, tags)
+                    if (request == null) fail("Signer unavailable.", ComposerErrorAction.OPEN_SETTINGS)
                     else {
-                        val request = signerRepo.buildSignIntent(content)
-                        if (request == null) fail("Signer unavailable.", ComposerErrorAction.OPEN_SETTINGS)
-                        else {
-                            waitingForSigner = request.unsigned
-                            _effect.value = ComposerEffect.LaunchSignerIntent(request.intent)
-                        }
+                        waitingForSigner = request.unsigned
+                        _effect.value = ComposerEffect.LaunchSignerIntent(request.intent)
                     }
                 }
-                else -> fail("Choose a signer in Settings.", ComposerErrorAction.OPEN_SETTINGS)
             }
+            else -> fail("Choose a signer in Settings.", ComposerErrorAction.OPEN_SETTINGS)
         }
     }
 
@@ -240,7 +362,36 @@ class ComposerViewModel(
 
     private suspend fun handleSignature(result: SignerRepository.SignOutcome) {
         when (result) {
-            is SignerRepository.SignOutcome.Signed -> publish(result.event)
+            is SignerRepository.SignOutcome.Signed -> {
+                val event = result.event
+                if (state.value.media != null && event.pubkey != mediaAuthor) {
+                    fail("Account changed. Review the attachment.", ComposerErrorAction.DISMISS)
+                    return
+                }
+                if (event.kind == Blossom.KIND) {
+                    val item = requireNotNull(state.value.media)
+                    _state.value = state.value.copy(uploadPercent = 0)
+                    try {
+                        uploaded = upload(item, event) { progress ->
+                            viewModelScope.launch {
+                                if (state.value.uploadPercent != null)
+                                    _state.value = state.value.copy(uploadPercent = progress)
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        fail("Upload failed or could not be verified. No note was sent. The file may already be public.")
+                        return
+                    }
+                    releaseSource()
+                    _state.value = state.value.copy(uploadPercent = null, uploaded = true)
+                    signNote()
+                } else {
+                    check(event.kind == 1)
+                    publish(event)
+                }
+            }
             is SignerRepository.SignOutcome.Error -> fail(result.message, ComposerErrorAction.OPEN_SETTINGS)
             SignerRepository.SignOutcome.Cancelled -> fail("Signing cancelled.", ComposerErrorAction.DISMISS)
             SignerRepository.SignOutcome.SignerUnavailable -> fail("Signer unavailable.", ComposerErrorAction.OPEN_SETTINGS)
@@ -250,7 +401,7 @@ class ComposerViewModel(
     private fun fail(message: String, action: ComposerErrorAction = ComposerErrorAction.RETRY) {
         val merged = nextDraft.isNotBlank()
         if (merged) retryEvent = null
-        _state.value = state.value.copy(content = draftForStorage(), isPublishing = false,
+        _state.value = state.value.copy(content = draftForStorage(), isPublishing = false, uploadPercent = null,
             errorMessage = if (merged) "$message Shared text was added. Review the draft before publishing." else message,
             errorAction = if (merged) ComposerErrorAction.DISMISS else action)
         nextDraft = ""
@@ -273,7 +424,10 @@ class ComposerViewModel(
             PublishErrorFormatter.hostOf(result.relay.orEmpty()))
         val next = nextDraft
         nextDraft = ""
-        _state.value = state.value.copy(content = next, saved = false, isPublishing = false,
+        state.value.media?.file?.delete()
+        uploaded = null
+        mediaAuthor = null
+        _state.value = state.value.copy(media = null, uploaded = false, content = next, saved = false, isPublishing = false,
             showSuccess = next.isEmpty(), publishedNote = note, errorMessage = null)
         saveDraftImmediately()
     }

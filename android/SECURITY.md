@@ -9,7 +9,7 @@ Preferred: **external NIP-55 signer** (Amber, etc.). App never receives private 
 ## External signer
 
 - Detect via `nostrsigner:` queries.
-- Request only `sign_event` kind 1.
+- Setup requests `sign_event` kind 1. Media publication also needs a kind 24242 upload authorization for the selected file.
 - Try `ContentResolver` background if remembered; fallback to `Intent`.
 - Verify returned event against the exact `UnsignedEvent` sent: kind==1, content byte-exact, empty tags, exact `created_at`, pubkey, id == sha256(canonical), Schnorr `verifySchnorr`; the `result` signature must match `event.sig`. Any change is rejected, not just logged.
 - Reject on `rejected==true`, missing fields, verification fail.
@@ -71,3 +71,12 @@ Run the debug test suite for intent policy, key lifecycle, signing vectors, exac
 ## Reporting
 
 File issues at project repo; do not include private keys in reports. Use test keys (`nsec1a3ttk...` hex `ec56bb...` **TEST KEY — NO VALUE**).
+
+
+## Media boundary
+
+Camera apps receive a temporary grant to one output URI under the private captures cache. The picker supplies a single URI. No camera, microphone, location or broad storage permission is requested. The temporary camera grant is revoked on return. A private capture can remain in cache while attached so a quality change can start from the original. It is deleted on removal, capture cancellation, initial preparation failure, verified upload or ViewModel disposal. Stale cache files are pruned on launch after 24 hours.
+
+Images are rebuilt from pixels. Every video, including any intermediate Media3 hardware export, is remuxed into fresh tracks, discarding source container tags, GPS tracks, cover art, subtitles and SEI messages. The MP4 writer’s timestamps and metadata boxes are scrubbed in place. Media3 platform diagnostics are disabled. The visible scene and audio can still identify people and places. No protection is claimed against steganography, fingerprints or identifiers encoded into the content itself.
+
+The HTTPS PUT to blossom.nostr.build carries a scoped, short-lived signed authorization. The host can see the author, IP address, upload time and media. The note includes the returned URL and file attributes. Redirects are disabled. The response must match the prepared size and SHA-256, with a matching hash in the HTTPS URL on nostr.build or a subdomain. No upload authorization is broadcast to a relay.

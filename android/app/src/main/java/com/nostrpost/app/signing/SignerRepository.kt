@@ -63,10 +63,10 @@ class SignerRepository(
     /**
      * Sign via local store (decrypt, sign, clear).
      */
-    suspend fun signLocally(content: String): SignOutcome = withContext(Dispatchers.IO) {
+    suspend fun signLocally(content: String, kind: Int = 1, tags: List<List<String>> = emptyList()): SignOutcome = withContext(Dispatchers.IO) {
         try {
             val pubkey = getStoredPubkey() ?: return@withContext SignOutcome.Error("No pubkey")
-            val unsigned = EventFactory.createUnsigned(pubkey, content)
+            val unsigned = EventFactory.createUnsigned(pubkey, content, kind, tags)
             val canonical = EventFactory.canonicalJson(unsigned)
             val id = EventFactory.computeId(canonical)
             val idBytes = Hex.decode(id)
@@ -96,7 +96,7 @@ class SignerRepository(
     /**
      * Attempt background ContentResolver signing. Null means fallback to Intent needed.
      */
-    suspend fun tryBackgroundSign(content: String): SignOutcome? = withContext(Dispatchers.IO) {
+    suspend fun tryBackgroundSign(content: String, kind: Int = 1, tags: List<List<String>> = emptyList()): SignOutcome? = withContext(Dispatchers.IO) {
         val mode = getStoredSignerMode()
         if (mode != "nip55") return@withContext null
         val pubkey = getStoredPubkey() ?: return@withContext SignOutcome.Error("No pubkey")
@@ -104,7 +104,7 @@ class SignerRepository(
         // check package still installed
         if (!isPackageInstalled(pkg)) return@withContext SignOutcome.SignerUnavailable
 
-        val unsigned = EventFactory.createUnsigned(pubkey, content)
+        val unsigned = EventFactory.createUnsigned(pubkey, content, kind, tags)
         val eventJsonForSigner = EventFactory.unsignedToSignerJson(unsigned)
         val result = Nip55.tryContentResolverSign(context, eventJsonForSigner, pkg, pubkey)
         when (result) {
@@ -143,11 +143,11 @@ class SignerRepository(
      * Build intent for interactive signing (to be launched via registerForActivityResult).
      * The caller keeps [SignRequest.unsigned] and verifies the response against it.
      */
-    suspend fun buildSignIntent(content: String): SignRequest? = withContext(Dispatchers.IO) {
+    suspend fun buildSignIntent(content: String, kind: Int = 1, tags: List<List<String>> = emptyList()): SignRequest? = withContext(Dispatchers.IO) {
         val pubkey = getStoredPubkey() ?: return@withContext null
         val pkg = getStoredSignerPackage() ?: return@withContext null
         if (!isPackageInstalled(pkg)) return@withContext null
-        val unsigned = EventFactory.createUnsigned(pubkey, content)
+        val unsigned = EventFactory.createUnsigned(pubkey, content, kind, tags)
         val eventJson = EventFactory.unsignedToSignerJson(unsigned)
         // Use id as extra for correlation (optional)
         val id = EventFactory.computeId(EventFactory.canonicalJson(unsigned))

@@ -37,7 +37,7 @@ Flow:
 
 ## Permission model
 
-Only `sign_event` for kind 1 requested. Not `nip04/44`, not arbitrary kinds. Least privilege.
+Setup requests kind 1. A media submission first signs kind 24242 scoped to the upload digest, server and a five-minute expiry. Both local and NIP-55 signatures must match the exact requested event. The upload authorization goes to Blossom only. Once the upload is verified, a kind 1 note carries the URL and NIP-92 imeta tag.
 
 ## Local fallback threat model
 
@@ -65,6 +65,10 @@ Attempt StrongBox if feature present, else TEE. Catch `StrongBoxUnavailableExcep
 ## No persistent service
 
 No foreground service, no WorkManager. Connections only during publish. User values simplicity over 100 ms shave.
+
+## Media
+
+Both editors invoke the system picker or camera through MainActivity. The photo and video widgets have distinct immutable activity intents. Neither widget can request publication. The full composer handles attachment review and removal. MediaPrep runs off the UI thread, streams samples through bounded buffers, filters AVC/HEVC units and writes a new MP4. Only the private prepared copy reaches the uploader. The ViewModel retains it across rotation and caches the verified URL through note retries. No media host is contacted on the text path.
 
 ## Widget
 
@@ -95,3 +99,9 @@ States: Setup → Composer → Settings (no drawer, no tabs). Settings via gear 
 ## Permissions
 
 The app declares INTERNET and ACCESS_NETWORK_STATE. Plus declarative `queries` for nostrsigner (not runtime).
+
+### Media quality
+
+DataStore persists the default independently of the identity. ComposerViewModel owns the attachment source and the selected export. An override re-reads the source, cancels unfinished work and atomically replaces the prepared attachment on success. A failed change keeps the last usable version. After upload, quality is locked so a note retry can reuse the same verified URL and signed event.
+
+MediaQuality selects the photo dimensions, JPEG quality and video targets. The Media3 transformer uses a hardware AVC encoder and retains aspect ratio. Encoding is cancellable. The temporary MP4 is never exposed to the uploader. MediaPrep applies the same track, NAL and container filters to every path, then hashes the bytes actually sent.

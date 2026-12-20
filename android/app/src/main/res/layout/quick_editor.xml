@@ -40,6 +40,27 @@
                 android:textSize="14sp"
                 android:text="@string/app_name" />
             <ImageButton
+                android:id="@+id/quick_gallery"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/shot_gallery"
+                android:src="@drawable/ic_gallery" />
+            <ImageButton
+                android:id="@+id/quick_photo"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/shot_photo"
+                android:src="@drawable/ic_photo" />
+            <ImageButton
+                android:id="@+id/quick_video"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/shot_video"
+                android:src="@drawable/ic_video" />
+            <ImageButton
                 android:id="@+id/quick_expand"
                 android:layout_width="48dp"
                 android:layout_height="48dp"

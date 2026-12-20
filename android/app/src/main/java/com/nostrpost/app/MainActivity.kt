@@ -1,6 +1,11 @@
 package com.nostrpost.app
 
 import android.content.Intent
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.core.content.FileProvider
+import com.nostrpost.app.widget.PHOTO
+import com.nostrpost.app.widget.VIDEO
+import java.io.File
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.BackHandler
 import com.nostrpost.app.composer.QuickEditor
@@ -87,11 +92,60 @@ class MainActivity : ComponentActivity() {
         viewModel.onSignerActivityResult(result.data, result.resultCode)
     }
 
+    private val captures get() = File(cacheDir, "captures")
+    private var pendingCamera: File? = null
+    private val picker = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) viewModel.attach(applicationContext, uri)
+    }
+    private val takePhoto = registerForActivityResult(ActivityResultContracts.TakePicture(), ::cameraResult)
+    private val takeVideo = registerForActivityResult(ActivityResultContracts.CaptureVideo(), ::cameraResult)
+
+    private fun cameraUri(file: File) = FileProvider.getUriForFile(this, "$packageName.shots", file)
+
+    private fun cameraResult(ok: Boolean) {
+        val file = pendingCamera ?: return
+        pendingCamera = null
+        val uri = cameraUri(file)
+        revokeUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        if (ok && file.length() > 0) viewModel.attach(applicationContext, uri, file)
+        else {
+            file.delete()
+            if (ok) Toast.makeText(this, R.string.camera_error, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openMedia(mode: String?) {
+        if (pendingCamera != null || viewModel.state.value.let { it.isPublishing || it.media != null || it.preparing }) return
+        try {
+            if (mode == null) {
+                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                return
+            }
+            captures.mkdirs()
+            val file = File.createTempFile("capture-", if (mode == VIDEO) ".mp4" else ".jpg", captures)
+            pendingCamera = file
+            if (mode == VIDEO) takeVideo.launch(cameraUri(file)) else takePhoto.launch(cameraUri(file))
+        } catch (_: Exception) {
+            pendingCamera?.delete()
+            pendingCamera = null
+            Toast.makeText(this, R.string.camera_error, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun startCapture(request: Intent) {
+        val mode = request.action ?: return
+        if (mode != PHOTO && mode != VIDEO) return
+        // Never repeat capture on rotation or when restoring a task from recents.
+        request.action = Intent.ACTION_MAIN
+        if (request.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) openMedia(mode)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val quickStart = savedInstanceState?.getBoolean("quickEditor") ?: intent.isQuickEntry()
         if (quickStart) setTheme(R.style.Theme_NostrShot) else installSplashScreen()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        pendingCamera = savedInstanceState?.getString("pendingCamera")?.let { File(captures, it) }
         val app = applicationContext
         prefs = Preferences(app)
         secretStore = AndroidKeystoreSecretStore(app)
@@ -136,29 +190,38 @@ class MainActivity : ComponentActivity() {
 
         onBackPressedDispatcher.addCallback(this, quickBack)
         if (quickStart) showQuickEditor() else showFullEditor()
+        if (savedInstanceState == null) startCapture(intent)
+        val keep = pendingCamera
+        lifecycleScope.launch(Dispatchers.IO) {
+            val cutoff = System.currentTimeMillis() - 86400000
+            captures.listFiles()?.filter { it != keep && it.lastModified() < cutoff }?.forEach { it.delete() }
+            cacheDir.listFiles()?.filter { it.name.startsWith("shot-") && it.lastModified() < cutoff &&
+                it != viewModel.state.value.media?.file }?.forEach { it.delete() }
+        }
     }
 
     private fun Intent.isQuickEntry() = action != Intent.ACTION_SEND &&
         getBooleanExtra("quick_compose", false)
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("pendingCamera", pendingCamera?.name)
         outState.putBoolean("quickEditor", quick != null)
         super.onSaveInstanceState(outState)
     }
 
     private fun showQuickEditor() {
         quick?.let { it.focus(); return }
-        if (viewModel.state.value.let { it.loaded && !it.isSetup }) {
+        if (viewModel.state.value.let { it.preparing || it.media != null || (it.loaded && !it.isSetup) }) {
             showFullEditor()
             return
         }
-        val editor = QuickEditor(this, viewModel, ::showFullEditor)
+        val editor = QuickEditor(this, viewModel, ::showFullEditor, ::openMedia)
         quick = editor
         quickBack.isEnabled = true
         quickJob = lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 viewModel.state.collect { snapshot ->
-                    if (snapshot.loaded && !snapshot.isSetup) showFullEditor()
+                    if (snapshot.media != null || snapshot.preparing || (snapshot.loaded && !snapshot.isSetup)) showFullEditor()
                     else editor.render(snapshot)
                 }
             }
@@ -189,6 +252,7 @@ class MainActivity : ComponentActivity() {
         handleShareIntent(intent)
         if (intent.isQuickEntry()) showQuickEditor()
         else if (quick != null) showFullEditor()
+        startCapture(intent)
     }
 
     /**
@@ -293,6 +357,10 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(route, composeState.loaded) { if (composeState.loaded) nav = route }
         LaunchedEffect(composeRequest) {
             if (composeRequest > 0 && composeState.isSetup) nav = AppRoute.COMPOSER
+        }
+        BackHandler(route == AppRoute.COMPOSER &&
+            (composeState.isPublishing || composeState.preparing || composeState.media != null)) {
+            moveTaskToBack(true)
         }
         BackHandler(route == AppRoute.SETTINGS) { nav = AppRoute.COMPOSER }
         BackHandler(route == AppRoute.IMPORT) { nav = AppRoute.SETUP }
@@ -436,6 +504,8 @@ class MainActivity : ComponentActivity() {
                 }
 
                 SettingsScreen(
+                    defaultQuality = composeState.defaultQuality,
+                    onQuality = { value -> changeSettings { prefs.setQuality(value) } },
                     pubkeyHex = pubkey,
                     signerMode = mode,
                     signerPackage = pkg,
@@ -447,12 +517,14 @@ class MainActivity : ComponentActivity() {
                         Toast.makeText(context, msgCopiedNpub, Toast.LENGTH_SHORT).show()
                     },
                     onChangeSigner = {
+                        viewModel.removeMedia()
                         changeSettings {
                             signerRepo.clearIdentity()
                             nav = AppRoute.SETUP
                         }
                     },
                     onRemoveKey = {
+                        viewModel.removeMedia()
                         changeSettings {
                             signerRepo.clearIdentity()
                             nav = AppRoute.SETUP
@@ -476,6 +548,9 @@ class MainActivity : ComponentActivity() {
             else -> {
                 ComposerScreen(
                     state = composeState,
+                    onMedia = ::openMedia,
+                    onQuality = viewModel::selectQuality,
+                    onRemoveMedia = viewModel::removeMedia,
                     onContentChange = { viewModel.onContentChange(it) },
                     onPublish = { viewModel.onPublishClicked() },
                     onSettingsClick = { nav = AppRoute.SETTINGS },

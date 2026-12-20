@@ -1,6 +1,7 @@
 package com.nostrpost.app.storage
 
 import android.content.Context
+import com.nostrpost.app.media.MediaQuality
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.core.Preferences as DataStorePreferences
@@ -55,6 +56,7 @@ class Preferences(private val context: Context) {
             _preferencesReset.tryEmit(Unit)
         }
 
+        private val KEY_QUALITY = stringPreferencesKey("media_quality")
         val KEY_DRAFT = stringPreferencesKey("draft")
         val KEY_IS_SETUP = booleanPreferencesKey("is_setup")
         val KEY_SIGNER_MODE = stringPreferencesKey("signer_mode") // "nip55" | "local"
@@ -76,6 +78,12 @@ class Preferences(private val context: Context) {
         val prefs = context.dataStore.data.recoverWithEmpty().first()
         return LaunchState(prefs[KEY_DRAFT].orEmpty(), prefs[KEY_PENDING_SHARE].orEmpty(),
             prefs[KEY_IS_SETUP] == true, prefs[KEY_PUBKEY], readRelays(prefs))
+    }
+
+    val qualityFlow = context.dataStore.data.recoverWithEmpty().map { MediaQuality.stored(it[KEY_QUALITY]) }
+
+    suspend fun setQuality(quality: MediaQuality) {
+        context.dataStore.edit { it[KEY_QUALITY] = quality.name }
     }
 
     val draftFlow: Flow<String> = context.dataStore.data.recoverWithEmpty().map { it[KEY_DRAFT] ?: "" }

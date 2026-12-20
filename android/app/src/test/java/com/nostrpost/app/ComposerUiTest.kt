@@ -6,6 +6,7 @@ import org.robolectric.annotation.GraphicsMode
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import com.nostrpost.app.media.hasTextEdges
 import com.nostrpost.app.composer.ComposerScreen
 import com.nostrpost.app.composer.ComposerState
 import com.nostrpost.app.settings.SetupScreen
@@ -34,6 +35,51 @@ class ComposerUiTest {
         java.io.File(folder, "np-$file.png").outputStream().use {
             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
         }
+    }
+
+    @Test fun chooseReviewAndRemoveCaptionlessMedia() {
+        var chosen: com.nostrpost.app.media.MediaQuality? = null
+        var mode: String? = "unset"
+        val bitmap = android.graphics.Bitmap.createBitmap(256, 256, android.graphics.Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(android.graphics.Color.rgb(44, 112, 145))
+        val media = com.nostrpost.app.media.Attachment(java.io.File("local.jpg"),
+            "image/jpeg", "a".repeat(64), 765432, bitmap, "256x256")
+        var state by mutableStateOf(ComposerState(relays = listOf("wss://example.test")))
+        ui.setContent {
+            view = LocalView.current
+            NostrShotTheme {
+                Surface {
+                    ComposerScreen(state, {}, {}, {}, onMedia = { mode = it }, onQuality = { chosen = it },
+                        onRemoveMedia = { state = state.copy(media = null) })
+                }
+            }
+        }
+        ui.onNodeWithContentDescription("Take photo").performClick()
+        ui.runOnIdle { check(mode == com.nostrpost.app.widget.PHOTO) }
+        ui.onNodeWithContentDescription("Record video").performClick()
+        ui.runOnIdle { check(mode == com.nostrpost.app.widget.VIDEO) }
+        ui.onNodeWithContentDescription("Choose photo or video").performClick()
+        ui.runOnIdle { check(mode == null); state = state.copy(preparing = true) }
+        ui.onNodeWithText("Publish").assertIsNotEnabled()
+        ui.runOnIdle { state = state.copy(media = media, preparing = false) }
+        ui.onNodeWithText("Publish").assertIsEnabled()
+        ui.onNodeWithContentDescription("Preview attachment").assertIsDisplayed()
+        capture("preview")
+        ui.onNodeWithText("Adaptive ·", substring = true).performClick()
+        ui.onNodeWithText("Efficient").performClick()
+        ui.runOnIdle { check(chosen == com.nostrpost.app.media.MediaQuality.EFFICIENT) }
+        ui.onNodeWithContentDescription("Remove").performClick()
+        ui.onNodeWithText("Publish").assertIsNotEnabled()
+    }
+
+    @Test fun documentDetectorDistinguishesStrokesFromBlankPaper() {
+        val page = android.graphics.Bitmap.createBitmap(320, 320, android.graphics.Bitmap.Config.ARGB_8888)
+        page.eraseColor(android.graphics.Color.WHITE)
+        check(!page.hasTextEdges())
+        val canvas = android.graphics.Canvas(page)
+        val ink = android.graphics.Paint().apply { color = android.graphics.Color.BLACK }
+        for (x in 20..300 step 10) canvas.drawRect(x.toFloat(), 24f, x + 3f, 290f, ink)
+        check(page.hasTextEdges())
     }
 
     @Test fun editAndPreventDoublePublish() {

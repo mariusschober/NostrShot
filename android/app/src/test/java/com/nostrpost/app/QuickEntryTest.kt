@@ -32,6 +32,25 @@ class QuickEntryTest {
         }
     }
 
+    @Test fun photoAndVideoShortcutsRequestPrivateCameraOutput() {
+        val prefs = Preferences(app)
+        runBlocking { prefs.setIdentity("ab".repeat(32)); prefs.setDraft("Keep my caption") }
+        for ((mode, action) in listOf(
+            com.nostrpost.app.widget.PHOTO to android.provider.MediaStore.ACTION_IMAGE_CAPTURE,
+            com.nostrpost.app.widget.VIDEO to android.provider.MediaStore.ACTION_VIDEO_CAPTURE
+        )) {
+            val launch = Intent(app, MainActivity::class.java).setAction(mode)
+            val controller = Robolectric.buildActivity(MainActivity::class.java, launch).setup()
+            val camera = shadowOf(controller.get()).nextStartedActivityForResult
+            assertEquals(action, camera.intent.action)
+            val output = camera.intent.getParcelableExtra(android.provider.MediaStore.EXTRA_OUTPUT, android.net.Uri::class.java)
+            assertEquals("${app.packageName}.shots", output?.authority)
+            assertEquals("content", output?.scheme)
+            assertEquals("Keep my caption", runBlocking { prefs.getDraftOnce() })
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test fun widgetLoadsDraftAndFlushesEditsOnPause() {
         val prefs = Preferences(app)
         runBlocking {

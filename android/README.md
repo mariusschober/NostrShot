@@ -1,12 +1,32 @@
 # Nostr Shot for Android
 
-Nostr Shot publishes kind 1 text notes. Open the app, type and tap **Publish**. Use the launcher shortcut, Quick Settings tile or home screen widget to return to the same draft. Sharing text from another app adds it to the draft for review. Only a tap on Publish or Retry can start signing.
+Nostr Shot publishes kind 1 notes with optional photos or videos. Open the app, type and tap **Publish**. Use the launcher shortcut, Quick Settings tile or home screen widget to return to the same draft. Sharing text from another app adds it to the draft for review. Only a tap on Publish or Retry can start signing.
 
 ## Quick entry
 
 Add Nostr Shot to the home screen and resize it. The launcher chooses the layout from the space it offers. The smallest size is a single Shot icon. Wider sizes show a Write pill, a writing prompt or a card with draft status. The launcher sees whether a draft exists, never the text or the account. Tap anywhere on the widget to open the focused editor over the current screen.
 
 The shortcut and Quick Settings tile open the same editor. The diagonal arrows expand to the full app. Close keeps the draft on this device. Publish requires a tap in the editor and a relay acknowledgement before showing success. The full editor offers link copying after posting.
+
+## Photos and video
+
+Tap the gallery, camera or video icon in either editor. You can also add the one-cell **Take photo** and **Record video** widgets. They open the system camera. Accept the capture, review the attachment and tap **Publish**. The caption is optional. Any text already in the draft becomes the caption. Tap the thumbnail for a larger preview or playback. The × removes the file from the draft.
+
+One file per post. Preparation runs locally while you type. Tap the quality and size pill to change just this post. Settings → Default media quality controls future attachments. Every change starts from the source. The Publish button waits for the selected export.
+
+| Mode | Photos | Video |
+| --- | --- | --- |
+| Original | Full resolution, JPEG 95 | Retains encoded picture and audio |
+| Adaptive (default) | 1600 px, 1920 px for tall portraits, JPEG 82 | Targets 1080p at 6 Mbps |
+| Efficient | 1280 px, 1440 px for portraits, JPEG 76 | Targets 720p at 2 Mbps |
+
+Photo sizes refer to the longest side. Small images are never enlarged. PNGs and very tall screenshots get extra resolution. Sharp text on light or dark backgrounds gets higher JPEG quality. All photos are oriented, flattened onto white and rebuilt from pixels. Original refers to resolution, not a byte-for-byte copy. Very large photos may require a smaller mode on memory-constrained phones.
+
+Video uses MP4 with H.264 or HEVC and optional mono or stereo AAC-LC. When the source bitrate is within 20% of target or lower, Shot skips transcoding to avoid quality loss. Higher bitrates use the hardware H.264 encoder when available. The final file can exceed the target dimensions if transcoding is skipped. A failed encoder falls back to a sanitized source-quality export with a notice. All modes apply metadata removal. Prepared files are limited to 150 MiB. Shot never uploads a raw input when cleaning fails.
+
+**Publish makes the file public** on [blossom.nostr.build](https://blossom.nostr.build). With an external signer, expect separate requests to authorize the upload and sign the note. The file may remain public even if you cancel signing the note, the network fails or no relay accepts it. Removing the attachment cannot retract an upload. Retrying in the same editor after upload reuses its URL.
+
+The draft text survives a restart. Attachments are temporary and can be lost when Android clears the cache or stops the app. Keep your own copy of anything important. The camera app may keep a separate original. Removing metadata does not obscure faces, signs, location clues, screen contents or voices.
 
 ## Choose a signing method
 

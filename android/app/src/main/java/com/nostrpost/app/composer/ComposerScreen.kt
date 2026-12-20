@@ -47,7 +47,10 @@ fun ComposerScreen(
     onRetry: () -> Unit = onPublish,
     onDismissError: () -> Unit = {},
     onOpenSettingsFromError: () -> Unit = onSettingsClick,
-    onDone: () -> Unit = {}
+    onDone: () -> Unit = {},
+    onMedia: (String?) -> Unit = {},
+    onQuality: (com.nostrpost.app.media.MediaQuality) -> Unit = {},
+    onRemoveMedia: () -> Unit = {}
 ) {
     val colors = MaterialTheme.colorScheme
     val view = LocalView.current
@@ -62,7 +65,8 @@ fun ComposerScreen(
             Published(state.publishedNote, state.saved, state.errorMessage != null, onDone)
             return@BoxWithConstraints
         }
-        LaunchedEffect(Unit) { focus.requestFocus() }
+        val attached = state.media != null || state.preparing
+        LaunchedEffect(Unit) { if (!attached) focus.requestFocus() }
         Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
             if (!compact) {
                 NoteHeader(npub, label, !state.isPublishing, onSettingsClick)
@@ -88,12 +92,13 @@ fun ComposerScreen(
                 cursorBrush = SolidColor(colors.primary),
                 decorationBox = { inner ->
                     Box(Modifier.fillMaxSize()) {
-                        if (state.content.isEmpty()) Text(stringResource(R.string.composer_hint),
+                        if (state.content.isEmpty()) Text(stringResource(if (attached) R.string.shot_caption else R.string.composer_hint),
                             style = style, color = colors.onSurfaceVariant)
                         inner()
                     }
                 }
             )
+            if (attached) MediaStrip(state, compact, onQuality, onRemoveMedia)
             state.errorMessage?.let { message ->
                 Surface(color = colors.errorContainer, shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth().heightIn(max = 156.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
@@ -108,28 +113,33 @@ fun ComposerScreen(
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(vertical = if (compact) 2.dp else 10.dp)
-                .glass().padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            val destinations = pluralStringResource(R.plurals.public_relays, state.relays.size, state.relays.size)
+            if (!compact && !attached) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).graphicsLayer()) {
-                    val destinations = pluralStringResource(R.plurals.public_relays, state.relays.size, state.relays.size)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(painterResource(R.drawable.ic_globe), null, Modifier.size(16.dp), tint = colors.primary)
-                        Spacer(Modifier.width(6.dp))
-                        Text(destinations, style = MaterialTheme.typography.labelLarge)
-                    }
-                    if (state.content.isNotEmpty() && !compact) {
-                        val status = stringResource(when {
-                            state.saved -> R.string.draft_saved
-                            state.errorMessage != null -> R.string.draft_unsaved
-                            else -> R.string.draft_saving
-                        })
-                        Text(stringResource(R.string.draft_info, status, state.content.codePointCount(0, state.content.length)),
-                            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                Icon(painterResource(R.drawable.ic_globe), null, Modifier.size(16.dp), tint = colors.primary)
+                Spacer(Modifier.width(6.dp))
+                Text(destinations, style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.weight(1f))
+                if (state.content.isNotEmpty()) {
+                    val status = stringResource(when {
+                        state.saved -> R.string.draft_saved
+                        state.errorMessage != null -> R.string.draft_unsaved
+                        else -> R.string.draft_saving
+                    })
+                    Text(stringResource(R.string.draft_info, status, state.content.codePointCount(0, state.content.length)),
+                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (compact) IconButton(onClick = onSettingsClick, enabled = !state.isPublishing) {
+            }
+            Row(Modifier.fillMaxWidth().padding(vertical = if (compact) 2.dp else 8.dp)
+                .glass().padding(horizontal = 5.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (!attached) {
+                    MediaTools(!state.isPublishing, onMedia)
+                    Spacer(Modifier.weight(1f))
+                } else Text(destinations, Modifier.padding(start = 12.dp).weight(1f),
+                    style = MaterialTheme.typography.labelMedium)
+                if (compact && this@BoxWithConstraints.maxWidth >= 374.dp) IconButton(onClick = onSettingsClick, enabled = !state.isPublishing) {
                     Icon(painterResource(R.drawable.ic_settings), stringResource(R.string.cd_settings))
                 }
                 val retry = state.errorMessage != null && state.errorAction == ComposerErrorAction.RETRY
@@ -138,7 +148,7 @@ fun ComposerScreen(
                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         if (retry) onRetry() else onPublish()
                     },
-                    enabled = state.content.isNotBlank() && !state.isPublishing,
+                    enabled = (state.content.isNotBlank() || state.media != null) && !state.isPublishing && !state.preparing,
                     modifier = Modifier.widthIn(min = 124.dp).heightIn(min = 50.dp)
                 ) {
                     if (state.isPublishing) {
@@ -150,7 +160,7 @@ fun ComposerScreen(
                         retry -> R.string.action_retry
                         else -> R.string.action_publish
                     }), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    if (!state.isPublishing) {
+                    if (!state.isPublishing && this@BoxWithConstraints.maxWidth >= 340.dp) {
                         Spacer(Modifier.width(7.dp))
                         Icon(painterResource(R.drawable.ic_shot), null, Modifier.size(19.dp))
                     }

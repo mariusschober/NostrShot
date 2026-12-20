@@ -21,7 +21,8 @@ import com.nostrpost.app.nostr.Bech32
 internal class QuickEditor(
     private val host: ComponentActivity,
     private val model: ComposerViewModel,
-    private val expand: () -> Unit
+    private val expand: () -> Unit,
+    private val launch: (String?) -> Unit
 ) {
     private val root = host.layoutInflater.inflate(R.layout.quick_editor, null)
     private val editor = root.findViewById<EditText>(R.id.quick_text)
@@ -31,6 +32,16 @@ internal class QuickEditor(
     private val identity = root.findViewById<TextView>(R.id.quick_identity)
     private val error = root.findViewById<TextView>(R.id.quick_error)
     private val close = root.findViewById<View>(R.id.quick_close)
+    private val mediaButtons = listOf(
+        R.id.quick_photo to com.nostrpost.app.widget.PHOTO,
+        R.id.quick_video to com.nostrpost.app.widget.VIDEO,
+        R.id.quick_gallery to null
+    ).map { (id, mode) ->
+        root.findViewById<View>(id).apply {
+            isEnabled = false
+            setOnClickListener { launch(mode) }
+        }
+    }
     private val header = root.findViewById<View>(R.id.quick_header)
     private val glyph = host.getDrawable(R.drawable.ic_shot)!!.mutate()
     private val inputMode = host.window.attributes.softInputMode
@@ -109,6 +120,7 @@ internal class QuickEditor(
         if (!state.loaded || !state.isSetup) return
         val success = state.showSuccess
         val busy = state.isPublishing
+        mediaButtons.forEach { it.isEnabled = !busy && !success }
         val first = !ready
         if (!android.text.TextUtils.equals(editor.text, state.content)) {
             syncing = true
