@@ -15,6 +15,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.platform.LocalContext
 import com.nostrpost.app.R
+import com.nostrpost.app.media.BlossomServer
 import com.nostrpost.app.ui.*
 import com.nostrpost.app.nostr.Bech32
 import com.nostrpost.app.nostr.RelayConfig
@@ -39,7 +40,9 @@ fun SettingsScreen(
     onResetRelays: () -> Unit,
     onBack: () -> Unit,
     defaultQuality: com.nostrpost.app.media.MediaQuality = com.nostrpost.app.media.MediaQuality.ADAPTIVE,
-    onQuality: (com.nostrpost.app.media.MediaQuality) -> Unit = {}
+    onQuality: (com.nostrpost.app.media.MediaQuality) -> Unit = {},
+    blossom: BlossomServer? = BlossomServer.DEFAULT,
+    onSaveBlossom: suspend (BlossomServer) -> Unit = {}
 ) {
     var addRelayText by remember { mutableStateOf("") }
     val normalizedRelayInput = RelayConfig.normalizeOrNull(addRelayText)
@@ -190,6 +193,8 @@ fun SettingsScreen(
                 }
             }
         }
+
+        item { BlossomSettings(blossom, onSaveBlossom) }
 
         item {
             GlassPanel(Modifier.fillMaxWidth()) {

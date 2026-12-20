@@ -7,8 +7,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import com.nostrpost.app.media.hasTextEdges
+import com.nostrpost.app.media.BlossomServer
 import com.nostrpost.app.composer.ComposerScreen
 import com.nostrpost.app.composer.ComposerState
+import com.nostrpost.app.composer.ComposerErrorAction
 import com.nostrpost.app.settings.SetupScreen
 import com.nostrpost.app.ui.NostrShotTheme
 import org.junit.Rule
@@ -39,6 +41,7 @@ class ComposerUiTest {
 
     @Test fun chooseReviewAndRemoveCaptionlessMedia() {
         var chosen: com.nostrpost.app.media.MediaQuality? = null
+        var backups = 0
         var mode: String? = "unset"
         val bitmap = android.graphics.Bitmap.createBitmap(256, 256, android.graphics.Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(android.graphics.Color.rgb(44, 112, 145))
@@ -49,8 +52,8 @@ class ComposerUiTest {
             view = LocalView.current
             NostrShotTheme {
                 Surface {
-                    ComposerScreen(state, {}, {}, {}, onMedia = { mode = it }, onQuality = { chosen = it },
-                        onRemoveMedia = { state = state.copy(media = null) })
+                    ComposerScreen(state, {}, {}, {}, onMedia = { mode = it }, onQuality = { chosen = it }, onBackup = { backups++ },
+                        onRemoveMedia = { state = state.copy(media = null, failedUploadServer = null, errorMessage = null) })
                 }
             }
         }
@@ -68,6 +71,18 @@ class ComposerUiTest {
         ui.onNodeWithText("Adaptive ·", substring = true).performClick()
         ui.onNodeWithText("Efficient").performClick()
         ui.runOnIdle { check(chosen == com.nostrpost.app.media.MediaQuality.EFFICIENT) }
+        val backupText = "Use blossom.nostr.build for this post"
+        ui.onNodeWithText(backupText).assertDoesNotExist()
+        ui.runOnIdle {
+            val server = requireNotNull(BlossomServer.parse("media.example"))
+            state = state.copy(blossom = server, failedUploadServer = server, errorMessage = "Review your draft")
+        }
+        ui.onNodeWithText(backupText).assertDoesNotExist()
+        ui.runOnIdle {
+            state = state.copy(errorAction = ComposerErrorAction.RETRY, errorMessage = "Upload failed")
+        }
+        ui.onNodeWithText(backupText).performClick()
+        ui.runOnIdle { check(backups == 1) }
         ui.onNodeWithContentDescription("Remove").performClick()
         ui.onNodeWithText("Publish").assertIsNotEnabled()
     }
@@ -119,6 +134,23 @@ class ComposerUiTest {
         ui.onNodeWithText("Still here").assertIsDisplayed()
         ui.onNodeWithText("Retry").assertIsDisplayed().performClick()
         ui.runOnIdle { check(retries == 1) }
+    }
+
+    @Test fun blossomCardShowsCustomHostAndBackupOnlyWhenConfigured() {
+        var current by mutableStateOf(BlossomServer.DEFAULT)
+        ui.setContent {
+            NostrShotTheme {
+                Surface {
+                    com.nostrpost.app.settings.BlossomSettings(current) { current = it }
+                }
+            }
+        }
+        ui.onNodeWithText("blossom.nostr.build").assertIsDisplayed()
+        ui.runOnIdle { current = requireNotNull(BlossomServer.parse("https://media.example/upload")) }
+        ui.onNodeWithText("media.example").assertIsDisplayed()
+        ui.onNodeWithText("Backup · blossom.nostr.build", substring = true).assertIsDisplayed()
+        ui.runOnIdle { current = BlossomServer.DEFAULT }
+        ui.onNodeWithText("blossom.nostr.build").assertIsDisplayed()
     }
 
     @Test fun settingsKeepLastRelayAndConfirmReset() {

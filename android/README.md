@@ -1,6 +1,6 @@
 # Nostr Shot for Android
 
-Nostr Shot publishes kind 1 notes with optional photos or videos. Open the app, type and tap **Publish**. Use the launcher shortcut, Quick Settings tile or home screen widget to return to the same draft. Sharing text from another app adds it to the draft for review. Only a tap on Publish or Retry can start signing.
+Nostr Shot publishes kind 1 notes with optional photos or videos. Open the app, type and tap **Publish**. Use the launcher shortcut, Quick Settings tile or home screen widget to return to the same draft. Sharing text from another app adds it to the draft for review. Signing a post starts when you tap Publish, Retry or the one-post backup action.
 
 ## Quick entry
 
@@ -24,7 +24,13 @@ Photo sizes refer to the longest side. Small images are never enlarged. PNGs and
 
 Video uses MP4 with H.264 or HEVC and optional mono or stereo AAC-LC. When the source bitrate is within 20% of target or lower, Shot skips transcoding to avoid quality loss. Higher bitrates use the hardware H.264 encoder when available. The final file can exceed the target dimensions if transcoding is skipped. A failed encoder falls back to a sanitized source-quality export with a notice. All modes apply metadata removal. Prepared files are limited to 150 MiB. Shot never uploads a raw input when cleaning fails.
 
-**Publish makes the file public** on [blossom.nostr.build](https://blossom.nostr.build). With an external signer, expect separate requests to authorize the upload and sign the note. The file may remain public even if you cancel signing the note, the network fails or no relay accepts it. Removing the attachment cannot retract an upload. Retrying in the same editor after upload reuses its URL.
+### Choose a Blossom server
+
+Open **Settings → Blossom server → Change**. Enter your HTTPS server address and tap **Save**. You can include a port and base path, such as `https://media.example.com:8443/blossom`. Shot adds `/upload` if needed. If your server returns links on a different domain, choose **Use a separate CDN** and enter its HTTPS origin. Your note relays stay the same.
+
+The default is [blossom.nostr.build](https://blossom.nostr.build). If a custom upload fails, **Retry** tries your server again. **Use blossom.nostr.build for this post** authorizes a second upload and continues publishing once, leaving your saved server unchanged. The first server may already have the file. To switch back permanently, tap **Use default server** in the server editor and save.
+
+**Publish makes the file public** on the server shown next to the attachment. With an external signer, expect separate requests to authorize the upload and sign the note. The file may remain public even if you cancel signing the note, the network fails or no relay accepts it. Removing the attachment cannot retract an upload. Retrying in the same editor after upload reuses its URL.
 
 The draft text survives a restart. Attachments are temporary and can be lost when Android clears the cache or stops the app. Keep your own copy of anything important. The camera app may keep a separate original. Removing metadata does not obscure faces, signs, location clues, screen contents or voices.
 

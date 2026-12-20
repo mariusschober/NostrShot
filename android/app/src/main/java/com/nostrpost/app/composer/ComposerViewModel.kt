@@ -56,9 +56,17 @@ data class ComposerState(
     val preparing: Boolean = false,
     val defaultQuality: MediaQuality = MediaQuality.ADAPTIVE,
     val pendingQuality: MediaQuality? = null,
+    val blossom: BlossomServer? = BlossomServer.DEFAULT,
+    val uploadServer: BlossomServer? = null,
+    val failedUploadServer: BlossomServer? = null,
     val uploaded: Boolean = false,
     val uploadPercent: Int? = null
-)
+) {
+    val canUseBackup: Boolean get() = media != null && !uploaded && !isPublishing && !preparing &&
+        errorAction == ComposerErrorAction.RETRY && errorMessage != null &&
+        failedUploadServer != null && failedUploadServer == blossom &&
+        failedUploadServer.base != BlossomServer.DEFAULT.base
+}
 
 sealed class ComposerEffect {
     object CloseApp : ComposerEffect()
@@ -71,7 +79,7 @@ class ComposerViewModel(
     private val prefs: Preferences,
     private val signerRepo: SignerRepository,
     private val relayPublisher: RelayPublisher,
-    private val upload: suspend (Attachment, SignedEvent, (Int) -> Unit) -> String = Blossom::upload
+    private val upload: suspend (BlossomServer, Attachment, SignedEvent, (Int) -> Unit) -> String = Blossom::upload
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(ComposerState())
@@ -89,11 +97,11 @@ class ComposerViewModel(
 
     init {
         viewModelScope.launch {
-            val (draft, pending, setup, pubkey, relays) = prefs.launchState()
+            val (draft, pending, setup, pubkey, relays, server) = prefs.launchState()
             val merged = mergeSharedText(mergeSharedText(draft, pending), beforeLoad)
             beforeLoad = ""
             _state.value = state.value.copy(errorMessage = state.value.errorMessage, loaded = true, content = merged, isSetup = setup,
-                pubkey = pubkey, relays = relays, saved = merged == draft)
+                pubkey = pubkey, relays = relays, blossom = server, saved = merged == draft)
             if (merged != draft) saveDraftImmediately()
             launch {
                 prefs.isSetupFlow.collect {
@@ -102,6 +110,7 @@ class ComposerViewModel(
                 }
             }
             launch { prefs.pubkeyFlow.collect { _state.value = state.value.copy(pubkey = it) } }
+            launch { prefs.blossomFlow.collect { _state.value = state.value.copy(blossom = it) } }
             launch { prefs.qualityFlow.collect { _state.value = state.value.copy(defaultQuality = it) } }
             launch { prefs.relaysFlow.collect { _state.value = state.value.copy(relays = it) } }
         }
@@ -189,6 +198,7 @@ class ComposerViewModel(
     private var preparation: Job? = null
     private var uploaded: String? = null
     private var mediaAuthor: String? = null
+    private var uploadPreference: BlossomServer? = null
 
     // Hold the original only while the editor owns the attachment. Never feed an
     // earlier lossy export back to the encoder, even after a configuration change.
@@ -256,7 +266,7 @@ class ComposerViewModel(
         retryEvent = null
         uploaded = null
         mediaAuthor = null
-        _state.value = state.value.copy(media = null, uploaded = false, preparing = false, pendingQuality = null, errorMessage = null)
+        _state.value = state.value.copy(media = null, uploadServer = null, failedUploadServer = null, uploaded = false, preparing = false, pendingQuality = null, errorMessage = null)
     }
 
     override fun onCleared() {
@@ -266,7 +276,13 @@ class ComposerViewModel(
         super.onCleared()
     }
 
-    fun onPublishClicked() {
+    fun onPublishClicked() = publishDraft(useBackup = false)
+
+    fun onBackupClicked() {
+        if (state.value.canUseBackup) publishDraft(useBackup = true)
+    }
+
+    private fun publishDraft(useBackup: Boolean) {
         val current = state.value
         val content = current.content.trim()
         if (!current.loaded || !current.isSetup || current.isPublishing || current.showSuccess || current.preparing || (content.isEmpty() && current.media == null)) return
@@ -275,7 +291,7 @@ class ComposerViewModel(
             return
         }
         draftJob?.cancel()
-        _state.value = current.copy(isPublishing = true, errorMessage = null)
+        _state.value = current.copy(isPublishing = true, errorMessage = null, failedUploadServer = null)
         runPublish {
             if (!saveDraftImmediately()) {
                 fail("Could not save the draft. Check available storage and retry.")
@@ -294,7 +310,18 @@ class ComposerViewModel(
                 }
                 mediaAuthor = author
                 if (uploaded == null) {
-                    sign("Upload media", Blossom.KIND, Blossom.authorization(item.hash, System.currentTimeMillis()/1000))
+                    val primary = current.blossom
+                    if (primary == null || prefs.blossomFlow.first() != primary) {
+                        fail("Review the Blossom server in Settings before uploading.", ComposerErrorAction.OPEN_SETTINGS)
+                        return@runPublish
+                    }
+                    uploadPreference = primary
+                    val server = if (useBackup) BlossomServer.DEFAULT else primary
+                    // Snapshot across the external signer round trip. A later settings
+                    // change must not redirect an authorization or an uploaded retry.
+                    _state.value = state.value.copy(uploadServer = server)
+                    sign("Upload media to ${server.base.host}", Blossom.KIND,
+                        Blossom.authorization(server, item.hash, System.currentTimeMillis()/1000))
                     return@runPublish
                 }
             }
@@ -370,9 +397,14 @@ class ComposerViewModel(
                 }
                 if (event.kind == Blossom.KIND) {
                     val item = requireNotNull(state.value.media)
+                    val server = requireNotNull(state.value.uploadServer)
+                    if (uploadPreference == null || prefs.blossomFlow.first() != uploadPreference) {
+                        fail("Media server changed. Review the destination and publish again.", ComposerErrorAction.DISMISS)
+                        return
+                    }
                     _state.value = state.value.copy(uploadPercent = 0)
                     try {
-                        uploaded = upload(item, event) { progress ->
+                        uploaded = upload(server, item, event) { progress ->
                             viewModelScope.launch {
                                 if (state.value.uploadPercent != null)
                                     _state.value = state.value.copy(uploadPercent = progress)
@@ -381,7 +413,8 @@ class ComposerViewModel(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        fail("Upload failed or could not be verified. No note was sent. The file may already be public.")
+                        fail("Upload to ${server.base.host} could not be verified. The file may already be public.",
+                            failedServer = uploadPreference)
                         return
                     }
                     releaseSource()
@@ -398,10 +431,16 @@ class ComposerViewModel(
         }
     }
 
-    private fun fail(message: String, action: ComposerErrorAction = ComposerErrorAction.RETRY) {
+    private fun fail(
+        message: String,
+        action: ComposerErrorAction = ComposerErrorAction.RETRY,
+        failedServer: BlossomServer? = null
+    ) {
         val merged = nextDraft.isNotBlank()
         if (merged) retryEvent = null
         _state.value = state.value.copy(content = draftForStorage(), isPublishing = false, uploadPercent = null,
+            failedUploadServer = failedServer,
+            uploadServer = state.value.uploadServer.takeIf { uploaded != null },
             errorMessage = if (merged) "$message Shared text was added. Review the draft before publishing." else message,
             errorAction = if (merged) ComposerErrorAction.DISMISS else action)
         nextDraft = ""
@@ -427,7 +466,7 @@ class ComposerViewModel(
         state.value.media?.file?.delete()
         uploaded = null
         mediaAuthor = null
-        _state.value = state.value.copy(media = null, uploaded = false, content = next, saved = false, isPublishing = false,
+        _state.value = state.value.copy(media = null, uploadServer = null, failedUploadServer = null, uploaded = false, content = next, saved = false, isPublishing = false,
             showSuccess = next.isEmpty(), publishedNote = note, errorMessage = null)
         saveDraftImmediately()
     }

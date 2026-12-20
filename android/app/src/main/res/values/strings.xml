@@ -146,7 +146,7 @@
     <string name="shot_caption">Add a caption…</string>
     <string name="shot_preview">Preview attachment</string>
     <string name="shot_cleaning">Preparing privately…</string>
-    <string name="shot_public">Public on blossom.nostr.build</string>
+    <string name="shot_public">Public on %1$s</string>
     <string name="quality_title">Default media quality</string>
     <string name="quality_hint">Applies to new attachments. Location and camera tags are removed in every mode.</string>
     <string name="quality_original">Original</string>
@@ -164,4 +164,21 @@
     <string name="shot_progress">Uploading · %1$d%%</string>
     <string name="shot_uploaded">Uploaded · file may be public</string>
     <string name="camera_error">Could not capture media. Try selecting it from your gallery.</string>
+    <string name="blossom_title">Blossom server</string>
+    <string name="blossom_edit">Change</string>
+    <string name="blossom_missing">Choose a media server in Settings</string>
+    <string name="blossom_help">Photos and videos go here when you publish. Your note relays stay the same.</string>
+    <string name="blossom_url">Server address</string>
+    <string name="blossom_bad_url">Enter an HTTPS server without credentials, query or fragment.</string>
+    <string name="blossom_public">Public media domain</string>
+    <string name="blossom_cdn">Use a separate CDN</string>
+    <string name="blossom_cdn_hint">Only if the server returns links on another domain. Leave blank for the same domain.</string>
+    <string name="blossom_bad_cdn">Enter an HTTPS domain without a path.</string>
+    <string name="blossom_warning">Only use a server you trust. Uploaded files may remain public even if the note fails.</string>
+    <string name="blossom_restore">Use default server</string>
+    <string name="blossom_save">Save</string>
+    <string name="blossom_saved_error">Could not save this server. Try again.</string>
+    <string name="blossom_cdn_label">Public links · %1$s</string>
+    <string name="blossom_backup_hint">Backup · blossom.nostr.build\nOnly used if you choose it after an upload fails.</string>
+    <string name="blossom_backup_action">Use blossom.nostr.build for this post</string>
 </resources>

@@ -2,6 +2,7 @@ package com.nostrpost.app.storage
 
 import android.content.Context
 import com.nostrpost.app.media.MediaQuality
+import com.nostrpost.app.media.BlossomServer
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.core.Preferences as DataStorePreferences
@@ -56,6 +57,8 @@ class Preferences(private val context: Context) {
             _preferencesReset.tryEmit(Unit)
         }
 
+        private val KEY_BLOSSOM = stringPreferencesKey("blossom_base")
+        private val KEY_CDN = stringPreferencesKey("blossom_public_origin")
         private val KEY_QUALITY = stringPreferencesKey("media_quality")
         val KEY_DRAFT = stringPreferencesKey("draft")
         val KEY_IS_SETUP = booleanPreferencesKey("is_setup")
@@ -70,14 +73,27 @@ class Preferences(private val context: Context) {
 
     internal data class LaunchState(
         val draft: String, val pendingShare: String, val setup: Boolean,
-        val pubkey: String?, val relays: List<String>
+        val pubkey: String?, val relays: List<String>, val blossom: BlossomServer?
     )
 
     // Read one coherent snapshot rather than subscribing to DataStore for each key.
     internal suspend fun launchState(): LaunchState {
         val prefs = context.dataStore.data.recoverWithEmpty().first()
         return LaunchState(prefs[KEY_DRAFT].orEmpty(), prefs[KEY_PENDING_SHARE].orEmpty(),
-            prefs[KEY_IS_SETUP] == true, prefs[KEY_PUBKEY], readRelays(prefs))
+            prefs[KEY_IS_SETUP] == true, prefs[KEY_PUBKEY], readRelays(prefs), readServer(prefs))
+    }
+
+    private fun readServer(prefs: DataStorePreferences): BlossomServer? =
+        BlossomServer.parse(prefs[KEY_BLOSSOM] ?: BlossomServer.DEFAULT_ADDRESS, prefs[KEY_CDN].orEmpty())
+
+    // A read failure must never route private choices back to a public default.
+    val blossomFlow = context.dataStore.data.map(::readServer).catch { emit(null) }
+
+    suspend fun setBlossom(server: BlossomServer) {
+        context.dataStore.edit {
+            it[KEY_BLOSSOM] = server.address
+            it[KEY_CDN] = server.cdn?.toString().orEmpty()
+        }
     }
 
     val qualityFlow = context.dataStore.data.recoverWithEmpty().map { MediaQuality.stored(it[KEY_QUALITY]) }

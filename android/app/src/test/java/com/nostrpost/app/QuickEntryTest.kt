@@ -23,6 +23,14 @@ class QuickEntryTest {
     private val intent = Intent(app, MainActivity::class.java)
         .setAction(Intent.ACTION_VIEW).putExtra("quick_compose", true)
 
+    @org.junit.After fun tearDown() {
+        val prefs = Preferences(app)
+        runBlocking {
+            prefs.clearIdentityOnly()
+            prefs.setDraft("")
+        }
+    }
+
     private fun until(condition: () -> Boolean) {
         val deadline = System.nanoTime() + 5_000_000_000L
         while (!condition()) {

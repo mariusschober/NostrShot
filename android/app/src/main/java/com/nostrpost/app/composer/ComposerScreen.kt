@@ -45,6 +45,7 @@ fun ComposerScreen(
     onPublish: () -> Unit,
     onSettingsClick: () -> Unit,
     onRetry: () -> Unit = onPublish,
+    onBackup: () -> Unit = {},
     onDismissError: () -> Unit = {},
     onOpenSettingsFromError: () -> Unit = onSettingsClick,
     onDone: () -> Unit = {},
@@ -104,6 +105,9 @@ fun ComposerScreen(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 156.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 6.dp)) {
                         Text(message, style = MaterialTheme.typography.bodyMedium)
+                        if (state.canUseBackup) {
+                            TextButton(onClick = onBackup) { Text(stringResource(R.string.blossom_backup_action)) }
+                        }
                         Row {
                             if (state.errorAction == ComposerErrorAction.OPEN_SETTINGS) {
                                 TextButton(onClick = onOpenSettingsFromError) { Text(stringResource(R.string.action_settings)) }

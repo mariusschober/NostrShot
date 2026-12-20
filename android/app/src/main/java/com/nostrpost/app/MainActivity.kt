@@ -504,6 +504,8 @@ class MainActivity : ComponentActivity() {
                 }
 
                 SettingsScreen(
+                    blossom = composeState.blossom,
+                    onSaveBlossom = prefs::setBlossom,
                     defaultQuality = composeState.defaultQuality,
                     onQuality = { value -> changeSettings { prefs.setQuality(value) } },
                     pubkeyHex = pubkey,
@@ -553,6 +555,7 @@ class MainActivity : ComponentActivity() {
                     onRemoveMedia = viewModel::removeMedia,
                     onContentChange = { viewModel.onContentChange(it) },
                     onPublish = { viewModel.onPublishClicked() },
+                    onBackup = viewModel::onBackupClicked,
                     onSettingsClick = { nav = AppRoute.SETTINGS },
                     onRetry = { viewModel.onRetry() },
                     onDismissError = { viewModel.dismissError() },

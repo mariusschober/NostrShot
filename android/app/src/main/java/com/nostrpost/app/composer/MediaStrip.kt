@@ -90,7 +90,10 @@ internal fun MediaStrip(state: ComposerState, compact: Boolean, onQuality: (com.
                             style = MaterialTheme.typography.bodySmall, color = colors.error)
                     }
                 }
-                Text(stringResource(R.string.shot_public), style = MaterialTheme.typography.bodySmall,
+                val server = state.uploadServer ?: state.blossom
+                Text(if (server == null) stringResource(R.string.blossom_missing)
+                    else stringResource(R.string.shot_public, server.destination),
+                    style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant)
                 if (percent != null) LinearProgressIndicator(progress = { percent / 100f })
             }

@@ -4,7 +4,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.media.ExifInterface
 import androidx.core.content.FileProvider
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.cancel
 import com.nostrpost.app.media.Blossom
+import com.nostrpost.app.media.BlossomServer
 import com.nostrpost.app.media.MediaQuality
 import org.robolectric.annotation.GraphicsMode
 import android.os.Looper
@@ -32,6 +35,21 @@ import javax.crypto.KeyGenerator
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class PublishFlowTest {
+    private var composer: ComposerViewModel? = null
+
+    @org.junit.After fun tearDown() {
+        composer?.viewModelScope?.cancel()
+        // The process-wide DataStore delegate survives Robolectric application resets.
+        val prefs = Preferences(ApplicationProvider.getApplicationContext())
+        runBlocking {
+            prefs.clearIdentityOnly()
+            prefs.setBlossom(BlossomServer.DEFAULT)
+            prefs.setQuality(MediaQuality.ADAPTIVE)
+            prefs.setRelays(RelayConfig.DEFAULT_RELAYS)
+            prefs.setDraft("")
+        }
+    }
+
     private fun until(condition: () -> Boolean) {
         val deadline = System.nanoTime() + 5_000_000_000L
         while (!condition()) {
@@ -46,7 +64,17 @@ class PublishFlowTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun photoStripsGpsAndRetriesWithoutReupload() = exercise(true)
 
-    private fun exercise(media: Boolean) {
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun customServerFailureAndRetryStayOnChosenServer() = exercise(true, true)
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun backupRequiresExplicitTapAndKeepsCustomDefault() = exercise(true, true, true)
+
+    private fun exercise(media: Boolean, custom: Boolean = false, backup: Boolean = false) {
+        val chosen = if (custom) requireNotNull(BlossomServer.parse("files.example:8443/nostr", "static.example"))
+            else BlossomServer.DEFAULT
+        val publicBase = if (custom && !backup) "https://static.example" else "https://image.nostr.build"
+        val expectedUploads = if (custom) 2 else if (media) 1 else 0
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = Preferences(context)
         val provider = object : WrappingKeyProvider {
@@ -71,39 +99,47 @@ class PublishFlowTest {
             }
         }
         runBlocking {
+            prefs.setBlossom(chosen)
             prefs.setDraft("Existing")
             prefs.setRelays(listOf("wss://private.example/path?token=hidden"))
             val secret = ByteArray(32) { 1 }
             signer.storeLocalIdentity(secret, NostrCrypto.pubkeyFromPrivBytes(secret))
         }
         var calls = 0
-        val vm = ComposerViewModel(prefs, signer, RelayPublisher(transport)) { item, authorization, progress ->
+        val vm = ComposerViewModel(prefs, signer, RelayPublisher(transport)) { server, item, authorization, progress ->
+            val target = if (backup && calls == 1) BlossomServer.DEFAULT else chosen
+            assertEquals(target, server)
             calls++
             assertEquals(Blossom.KIND, authorization.kind)
             assertTrue(authorization.tags.contains(listOf("x", item.hash)))
-            assertTrue(authorization.tags.contains(listOf("server", Blossom.HOST)))
+            assertTrue(authorization.tags.contains(listOf("server", target.base.host)))
             assertTrue(EventVerifier.verify(authorization, UnsignedEvent(authorization.pubkey,
                 authorization.createdAt, authorization.kind, authorization.tags, authorization.content)))
             val transport = OkHttpClient.Builder().addInterceptor { chain ->
                 val request = chain.request()
-                assertEquals("https://blossom.nostr.build/upload", request.url.toString())
+                assertEquals(if (target != BlossomServer.DEFAULT) "https://files.example:8443/nostr/upload"
+                    else "https://blossom.nostr.build/upload", request.url.toString())
                 assertEquals("PUT", request.method)
                 assertEquals(item.hash, request.header("X-SHA-256"))
                 val token = requireNotNull(request.header("Authorization")).removePrefix("Nostr ")
-                assertEquals(authorization.toJson(), String(android.util.Base64.decode(token, 0)))
+                assertTrue(token.matches(Regex("[a-zA-Z0-9_-]+")))
+                assertEquals(authorization.toJson(), String(android.util.Base64.decode(token, android.util.Base64.URL_SAFE)))
                 val buffer = okio.Buffer()
                 request.body!!.writeTo(buffer)
                 assertEquals(item.size, buffer.size)
                 assertEquals(item.hash, buffer.sha256().hex())
                 assertFalse(buffer.readByteArray().toString(Charsets.ISO_8859_1).contains("TEST_CAMERA_123"))
-                val json = """{"sha256":"${item.hash}","size":${item.size},"url":"https://image.nostr.build/${item.hash}.jpg"}"""
+                if (custom && calls == 1) throw java.io.IOException("offline")
+                val json = """{"sha256":"${item.hash}","size":${item.size},"url":"$publicBase/${item.hash}.jpg"}"""
                 Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
                     .code(200).message("OK").body(json.toResponseBody()).build()
             }.build()
-            Blossom.send(item, authorization, progress, transport)
+            Blossom.send(server, item, authorization, progress, transport)
         }
+        composer = vm
         vm.onSharedText("shared")
         until { vm.state.value.loaded && vm.state.value.saved }
+        assertEquals(chosen, vm.state.value.blossom)
         assertEquals("Existing\n\nshared", vm.state.value.content)
         val key = Bech32.encode("nsec", ByteArray(32) { 2 })
         vm.onContentChange("oops $key")
@@ -130,6 +166,11 @@ class PublishFlowTest {
             assertNotNull(ExifInterface(file).getAttribute(ExifInterface.TAG_GPS_LATITUDE))
             vm.onContentChange("")
             runBlocking { prefs.setQuality(MediaQuality.EFFICIENT) }
+            // Robolectric recreates the cache root between tests. Attach this test's
+            // provider before asking AndroidX to resolve a path in that root.
+            val authority = "${context.packageName}.shots"
+            FileProvider().attachInfo(context, context.packageManager.resolveContentProvider(authority,
+                android.content.pm.PackageManager.GET_META_DATA)!!)
             vm.attach(context, FileProvider.getUriForFile(context, "${context.packageName}.shots", file), file)
             until { !vm.state.value.preparing }
             val item = requireNotNull(vm.state.value.media) { vm.state.value.errorMessage.orEmpty() }
@@ -148,9 +189,20 @@ class PublishFlowTest {
             assertFalse(copy.readBytes().toString(Charsets.ISO_8859_1).contains("TEST_CAMERA_123"))
             assertEquals(0, calls)
         }
+        vm.onBackupClicked()
+        assertFalse(vm.state.value.isPublishing)
         vm.onPublishClicked()
         vm.onPublishClicked()
         until { attempts.isNotEmpty() || vm.state.value.errorMessage != null }
+        if (custom) {
+            assertEquals(1, calls)
+            assertTrue(attempts.isEmpty())
+            assertNotNull(vm.state.value.errorMessage)
+            assertTrue(vm.state.value.media!!.file.exists())
+            assertTrue(vm.state.value.canUseBackup)
+            if (backup) vm.onBackupClicked() else vm.onRetry()
+            until { attempts.isNotEmpty() || vm.state.value.errorMessage != null }
+        }
         assertNull(vm.state.value.errorMessage)
         val (payload, first) = attempts.remove()
         val event = EventFactory.signedEventFromJson(org.json.JSONArray(payload).getJSONObject(1).toString())
@@ -158,9 +210,18 @@ class PublishFlowTest {
         first.onFailure(java.io.IOException(), null)
         until { !vm.state.value.isPublishing }
         if (media) {
-            assertEquals(1, calls)
+            assertEquals(expectedUploads, calls)
+            assertFalse(vm.state.value.canUseBackup)
+            if (backup) {
+                assertEquals(chosen, runBlocking { prefs.launchState().blossom })
+                assertEquals(BlossomServer.DEFAULT, vm.state.value.uploadServer)
+            } else if (custom) {
+                runBlocking { prefs.setBlossom(BlossomServer.DEFAULT) }
+                until { vm.state.value.blossom == BlossomServer.DEFAULT }
+                assertEquals(chosen, vm.state.value.uploadServer)
+            }
             assertEquals("imeta", event.tags.single().first())
-            assertEquals("https://image.nostr.build/${vm.state.value.media!!.hash}.jpg", event.content)
+            assertEquals("$publicBase/${vm.state.value.media!!.hash}.jpg", event.content)
             assertTrue(copy!!.isFile)
             assertFalse(File(context.cacheDir, "captures/source.jpg").exists())
             vm.selectQuality(MediaQuality.ADAPTIVE)
@@ -177,7 +238,7 @@ class PublishFlowTest {
         assertFalse(vm.state.value.showSuccess)
         assertEquals("Next note", vm.state.value.content)
         assertEquals("Next note", runBlocking { prefs.getDraftOnce() })
-        assertEquals(if (media) 1 else 0, calls)
+        assertEquals(expectedUploads, calls)
         assertNull(vm.state.value.media)
         if (media) assertFalse(copy!!.exists())
         val note = requireNotNull(vm.state.value.publishedNote)

@@ -37,7 +37,7 @@ Flow:
 
 ## Permission model
 
-Setup requests kind 1. A media submission first signs kind 24242 scoped to the upload digest, server and a five-minute expiry. Both local and NIP-55 signatures must match the exact requested event. The upload authorization goes to Blossom only. Once the upload is verified, a kind 1 note carries the URL and NIP-92 imeta tag.
+Setup requests kind 1. A media submission first signs kind 24242 scoped to the upload digest, server and a five-minute expiry. Both local and NIP-55 signatures must match the exact requested event. The upload authorization goes to Blossom only. DataStore saves the HTTPS upload base and optional public CDN origin together, separately from note relays. The composer checks the selection before signing and again before uploading. An unverified custom upload offers a one-post retry on the built-in server with fresh authorization. This action leaves the preference intact. A verified upload stays pinned to its original URL and server for note retries, even if the preference changes. Once the upload is verified, a kind 1 note carries the URL and NIP-92 imeta tag.
 
 ## Local fallback threat model
 
