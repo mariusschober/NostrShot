@@ -86,6 +86,16 @@ Settings shows recent per-relay outcomes. A debug build also accepts cleartext W
 | The signer asks twice | The first approval authorizes a file upload. The second signs the public note. Text-only notes need only the note signature. |
 | Android reports a conflicting package | Check the signing certificate. A debug installation and a public release can use different keys. Back up your identity before considering removal. Uninstalling erases app data. |
 
+## Verify an Android release
+
+The Android package is `com.nostrpost.app`. The production signing certificate has this SHA-256 fingerprint.
+
+```text
+9430783871c244240bcbac3232a3385c381203a8a6a007ec61bcb4843b7c5f2a
+```
+
+With Android SDK Build Tools on your path, run `apksigner verify --print-certs nostr-shot.apk` and compare the **certificate SHA-256 digest** above. The file hash changes with each release. Earlier development builds used a different certificate.
+
 ## Build and test
 
 Use the included Gradle wrapper, JDK 17 or 21 and Android SDK 36. Run from the repository root.
