@@ -1,3 +1,5 @@
+> **Historical notes.** For current features and build instructions, see the [platform guide](README.md) and [architecture](ARCHITECTURE.md).
+
 # NostrBar — Plan
 
 Minimal macOS menu-bar composer for publishing Nostr notes.

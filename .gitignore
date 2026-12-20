@@ -1,0 +1,7 @@
+# Local publisher credentials
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+.DS_Store

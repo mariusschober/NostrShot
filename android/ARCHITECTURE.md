@@ -1,107 +1,30 @@
-# ARCHITECTURE.md — Nostr Shot
+# Android architecture
 
-Minimal native Android publishing appliance. Kotlin, Compose, RemoteViews, OkHttp, DataStore, secp256k1.
+[User guide](README.md) · [Security model](SECURITY.md) · [Release guide](PUBLISHING.md)
 
-## Why NIP-55 is preferred
+## Entry points and state
 
-- Private key stays in dedicated signer (Amber) — smaller attack surface than local storage where Nostr secret must be decrypted into app process.
-- Android Keystore cannot directly hold secp256k1 Schnorr keys nor perform BIP340 signing (Keystore supports EC/RSA/ AES, not Schnorr on secp256k1). So local mode must wrap AES key in Keystore and keep Nostr secret ciphertext in private file — still exposes plaintext briefly during signing.
-- External signer delegates auth/biometric policy to signer.
+[MainActivity](app/src/main/java/com/nostrpost/app/MainActivity.kt) routes a launcher start, plain-text share, widget, Quick Settings tile or camera shortcut into a single task. The quick editor uses a native Android text field in a translucent window. It defers Compose until expansion or setup. No overlay permission is needed.
 
-## Signer detection
+[ComposerViewModel](app/src/main/java/com/nostrpost/app/composer/ComposerViewModel.kt) owns the draft, attachment, signer request and retry state. Both editors share this model. DataStore loads the draft, identity, relays and media host in one snapshot. Writes are serialized, debounced for 300 ms and flushed on pause and before signing. Shared text arriving during delivery stays separate until the outcome is known.
 
-Manifest:
+The resizable widget chooses a RemoteViews layout for the space the launcher provides. Updates occur on placement, resizing and transitions between empty and nonempty drafts. The photo and video widgets open the camera via distinct immutable intents. No widget publishes a note directly.
 
-```xml
-<queries>
-  <intent>
-    <action android:name="android.intent.action.VIEW" />
-    <category android:name="android.intent.category.BROWSABLE" />
-    <data android:scheme="nostrsigner" />
-  </intent>
-</queries>
-```
+## Signatures and delivery
 
-`PackageManager.queryIntentActivities(Intent(ACTION_VIEW, Uri.parse("nostrsigner:")))` non-empty → signer available. `getSignerPackages()` for display.
+1. For a text note, construct a kind 1 event. For an attachment, prepare and upload the file first, then include its public URL and NIP-92 media attributes in the note.
+2. [SignerRepository](app/src/main/java/com/nostrpost/app/signing/SignerRepository.kt) uses the selected local or NIP-55 signer. Setup requests permission for kind 1. The external path first tries remembered approval via the signer’s content provider. When interactive approval is needed it launches a package-targeted intent. An explicit rejection stops the operation.
+3. [EventVerifier](app/src/main/java/com/nostrpost/app/nostr/EventVerifier.kt) compares the signed fields against the request, recomputes the canonical event ID and verifies the Schnorr signature. The app uses the ACINQ secp256k1 Android library with a JVM binding for tests.
+4. [RelayPublisher](app/src/main/java/com/nostrpost/app/nostr/RelayPublisher.kt) sends the same signed event over concurrent OkHttp WebSockets. Each attempt has an eight-second deadline. A matching positive acknowledgement ends the race. If none arrives, a matching duplicate response also counts as delivery. There are no background subscriptions or persistent publishing jobs.
 
-## Intent vs Content Resolver
+An uncertain delivery leaves the draft and signed event available. An unchanged retry with the same account can reuse the event ID. The event cache is in memory. A new process restores draft text only.
 
-- **Intent** (`nostrsigner:<payload>?type=...`): foreground, user approves each time, result via `registerForActivityResult` extras `result` (pubkey/sig), `event` (signed JSON), `package`, `rejected`.
-- **ContentResolver** (`content://<pkg>.SIGN_EVENT` query projection `[eventJson, "", pubkey]`): background, only if user checked “remember my choice”. Returns cursor with `result`, `event` columns, or null/rejected. Must not fallback to Intent if `rejected` column present.
+## Media pipeline
 
-Flow:
+The system picker returns a URI. Camera captures use a temporary URI grant for an app-private output file. The full composer handles review. Changing quality cancels unfinished work and starts again from the retained input. A failed replacement leaves the previous usable export intact.
 
-1. `get_public_key` intent with `permissions=[{type:sign_event,kind:1}]` → store pubkey+package.
-2. For each publish: try ContentResolver first; if null → launch `sign_event` intent (`package` set, `type=sign_event`, `current_user=pubkey`, data=`nostrsigner:<unsignedEventJson>`).
-3. Verify returned event before publishing.
+[MediaQuality](app/src/main/java/com/nostrpost/app/media/MediaQuality.kt) chooses dimensions, JPEG quality and video targets. [MediaPrep](app/src/main/java/com/nostrpost/app/media/MediaPrep.kt) rebuilds photos and filters audio and video tracks. Higher bitrate videos can pass through Media3 first. The uploader receives only the final prepared file. The app hashes the exact bytes it sends.
 
-## Permission model
+[BlossomServer](app/src/main/java/com/nostrpost/app/media/BlossomServer.kt) models one HTTPS upload base and an optional public CDN origin. DataStore saves them together, independently of relays. The composer checks the selection before signing and again before upload. A kind 24242 authorization binds the file hash, hostname and a five-minute expiry. [Blossom](app/src/main/java/com/nostrpost/app/media/Blossom.kt) verifies the response before the note can be signed.
 
-Setup requests kind 1. A media submission first signs kind 24242 scoped to the upload digest, server and a five-minute expiry. Both local and NIP-55 signatures must match the exact requested event. The upload authorization goes to Blossom only. DataStore saves the HTTPS upload base and optional public CDN origin together, separately from note relays. The composer checks the selection before signing and again before uploading. An unverified custom upload offers a one-post retry on the built-in server with fresh authorization. This action leaves the preference intact. A verified upload stays pinned to its original URL and server for note retries, even if the preference changes. Once the upload is verified, a kind 1 note carries the URL and NIP-92 imeta tag.
-
-## Local fallback threat model
-
-- Secret: 32 bytes. Encrypted `AES/GCM/NoPadding` with 12-byte IV, tag 128 bits. Ciphertext `iv||ciphertext+tag`.
-- Wrapping key: `KeyGenParameterSpec` `AES 256`, `BLOCK_MODE_GCM`, `ENCRYPTION_PADDING_NONE`, `RANDOMIZED_REQUIRED true`, `USER_AUTH_REQUIRED false` (fast mode — device unlocked sufficient). StrongBox attempted via `setIsStrongBoxBacked(true)` if `FEATURE_STRONGBOX_KEYSTORE` present; fallback to TEE.
-- Storage: `files/nostr_secret.enc` private, excluded by disabled backups and `data_extraction_rules.xml` (both cloud and device-transfer).
-- Lifetime: decrypted only inside `signLocally`, `fill(0)` after, not in ViewModel/Compose state, not logged.
-
-Limitation: app process briefly holds plaintext; external signer preferred.
-
-## Why AES wrapping not direct secp256k1 in Keystore
-
-Current Android Keystore (API 36) supports RSA, EC (P-256, P-384), AES, HMAC — not secp256k1 Schnorr. No `KeyProperties` for Schnorr. Therefore custom Nostr signing via libsecp256k1 library requires plaintext key in process. Wrapping via Keystore is explicit, auditable, hardware-backed when possible.
-
-## StrongBox fallback
-
-Attempt StrongBox if feature present, else TEE. Catch `StrongBoxUnavailableException` and generic `Exception` (attestation failures on emulator), delete alias and retry without. Record level via `KeyInfo`: `SECURITY_LEVEL_STRONGBOX` → "StrongBox", else if `isInsideSecureHardware` → "Hardware-backed", else "Software" (API ≥31 for securityLevel).
-
-## Relay publishing
-
-- OkHttp WebSocket per relay, `send(["EVENT", eventJson])`, await `["OK", id, true/false, msg]`
-- Structured IO coroutines report results through a channel. Each connection has an eight-second timeout. The first matching acceptance or duplicate acknowledgement cancels remaining attempts.
-- No persistent service, no subscriptions. Sockets closed after first success or timeout.
-
-## No persistent service
-
-No foreground service, no WorkManager. Connections only during publish. User values simplicity over 100 ms shave.
-
-## Media
-
-Both editors invoke the system picker or camera through MainActivity. The photo and video widgets have distinct immutable activity intents. Neither widget can request publication. The full composer handles attachment review and removal. MediaPrep runs off the UI thread, streams samples through bounded buffers, filters AVC/HEVC units and writes a new MP4. Only the private prepared copy reaches the uploader. The ViewModel retains it across rotation and caches the verified URL through note retries. No media host is contacted on the text path.
-
-## Widget
-
-QuickPostWidgetReceiver uses four RemoteViews layouts. Android 12+ launchers can pick by size. Hosts reporting only minimum and maximum bounds get orientation-specific views. Updates happen on placement, resize and transitions between empty and nonempty persisted drafts. The only action is an explicit immutable PendingIntent that opens MainActivity. No draft or key text is included.
-
-Quick entry uses a translucent window with a native EditText. It shares the single task, ComposerViewModel, draft writer, signer result handlers and relay acknowledgement logic of the full editor. The quick path defers Compose until expansion or setup. Shared text goes to the full editor. No system overlay permission is required.
-
-## Draft
-
-DataStore `Preferences` `KEY_DRAFT`. The ViewModel serializes writes, debounces edits by 300 ms and flushes on pause and before signing. Only a confirmed publish clears the submitted draft. A share received during delivery is kept separately until the outcome is known.
-
-## Crypto choice
-
-- `fr.acinq.secp256k1:secp256k1-kmp:0.24.0` + `jni-android`/`jni-jvm` — proven BIP340 via libsecp256k1 JNI, smaller than full Nostr library (e.g., Quartz) but correct. Alternatives considered: `xyz.tcheeric:nostr-java` (Java 21+, heavy), `com.vitorpamplona.quartz` (large, transitive jackson). Choice: focused secp256k1 + tiny custom NIP-01/19 code (Hex, Bech32 ~150 LOC, canonical JSON, sha256, sign/verify). Documented, auditable, minimal.
-- Bech32: manual BIP-173 for nsec/npub.
-- JSON: `org.json` + manual canonical serialization `[0, pubkey, created_at, kind, tags, content]` with escaping.
-
-## Performance
-
-- No DB, no DI, no startup network/signer handshake before first frame.
-- `enableEdgeToEdge`, `WindowInsets.imePadding`, focusRequester requests focus + keyboard via `adjustResize`.
-- Typing smooth: recomposition minimal, draft debounce.
-
-## Navigation
-
-States: Setup → Composer → Settings (no drawer, no tabs). Settings via gear icon in composer top-end.
-
-## Permissions
-
-The app declares INTERNET and ACCESS_NETWORK_STATE. Plus declarative `queries` for nostrsigner (not runtime).
-
-### Media quality
-
-DataStore persists the default independently of the identity. ComposerViewModel owns the attachment source and the selected export. An override re-reads the source, cancels unfinished work and atomically replaces the prepared attachment on success. A failed change keeps the last usable version. After upload, quality is locked so a note retry can reuse the same verified URL and signed event.
-
-MediaQuality selects the photo dimensions, JPEG quality and video targets. The Media3 transformer uses a hardware AVC encoder and retains aspect ratio. Encoding is cancellable. The temporary MP4 is never exposed to the uploader. MediaPrep applies the same track, NAL and container filters to every path, then hashes the bytes actually sent.
+A failed custom upload can be retried on the built-in server only after the user chooses it. This requires a fresh authorization. A verified upload stays pinned to its URL across note retries, even when the saved server changes. Text-only notes never contact a media host.

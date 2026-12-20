@@ -1,3 +1,5 @@
+> **Historical notes.** For current features and build instructions, see the [platform guide](README.md) and [architecture](ARCHITECTURE.md).
+
 # PLAN.md — Nostr Post
 
 > Radically minimal Nostr publishing appliance. `tap → type → publish → gone`

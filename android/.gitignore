@@ -23,3 +23,6 @@ dist/
 .cxx/
 
 .DS_Store
+
+# Local Android release key and signing certificate record
+.signing/

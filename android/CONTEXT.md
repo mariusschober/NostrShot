@@ -1,6 +1,8 @@
+> **Historical notes.** For current features and build instructions, see the [platform guide](README.md) and [architecture](ARCHITECTURE.md).
+
 # CONTEXT.md — Handover for Next Agent
 
-> Any agent (human or LLM) should be able to rebuild, test, release, and continue this project from this file alone. Read with `README.md` + `ARCHITECTURE.md` + `SECURITY.md` + `PLAN.md`.
+
 
 ---
 

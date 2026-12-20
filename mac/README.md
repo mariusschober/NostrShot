@@ -1,4 +1,8 @@
-# NostrBar for Mac
+# Nostr Shot for Mac
+
+[Project home](../README.md) · [Android guide](../android/README.md) · [Build and verification](#build-and-verification)
+
+The Swift package and app bundle in this checkout use the name **NostrBar**.
 
 Press **⌃⌥N**, type a note and press **⌘Return** to publish. Click the menu-bar bubble for the composer or right-click it for settings, delivery status and recovery. No feed or Dock window.
 

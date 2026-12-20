@@ -1,6 +1,29 @@
 # Nostr Shot for Android
 
-Nostr Shot publishes kind 1 notes with optional photos or videos. Open the app, type and tap **Publish**. Use the launcher shortcut, Quick Settings tile or home screen widget to return to the same draft. Sharing text from another app adds it to the draft for review. Signing a post starts when you tap Publish, Retry or the one-post backup action.
+[Project home](../README.md) · [Release notes](CHANGELOG.md) · [Privacy and security](SECURITY.md) · [Build and test](#build-and-test)
+
+Nostr Shot opens into a public note. Write a few words, add one photo or video if you like, and tap **Publish**. A relay acknowledgement confirms delivery. There’s no feed, profile setup or background posting queue.
+
+<p align="center">
+  <img src="../docs/android/text.jpg" alt="Write a text note in light mode" width="30%">&nbsp;
+  <img src="../docs/android/photo.jpg" alt="Review the prepared attachment, file size and destination" width="30%">&nbsp;
+  <img src="../docs/android/server.jpg" alt="Set media quality and a custom Blossom server" width="30%">
+</p>
+
+## First post
+
+1. On Android 9 or later, open Nostr Shot and choose a signing method below.
+2. Check the abbreviated public key in the editor. Tap the gear to review the full identity and relay list.
+3. Write a note or attach a file. Check the upload host beside the attachment, then tap **Publish**. Approve any prompts in your signer.
+4. After delivery, tap **Copy link** to share the public note. If delivery fails, the draft stays available.
+
+## Choose a signing method
+
+- **External signer** keeps your private key in a separate NIP-55 app such as [Amber](https://github.com/greenart7c3/Amber). Grant permission for text notes or review individual signing requests. Settings can request a test signature without publishing it.
+- **Import a private key** accepts an nsec or 64 hexadecimal characters. Verify the full public identifier before confirming.
+- **Create a new identity** generates a local key. Reveal it and keep an independent backup before continuing. Removing a local key or uninstalling the app can permanently remove access to that identity.
+
+Local keys are encrypted with an Android Keystore wrapping key. Local signing does not prompt for authentication on each post. Read [SECURITY.md](SECURITY.md) for the trust model.
 
 ## Quick entry
 
@@ -34,14 +57,6 @@ The default is [blossom.nostr.build](https://blossom.nostr.build). If a custom u
 
 The draft text survives a restart. Attachments are temporary and can be lost when Android clears the cache or stops the app. Keep your own copy of anything important. The camera app may keep a separate original. Removing metadata does not obscure faces, signs, location clues, screen contents or voices.
 
-## Choose a signing method
-
-- **External signer** keeps your private key in a separate NIP-55 app such as [Amber](https://github.com/greenart7c3/Amber). Grant permission for text notes or review individual signing requests. Settings can request a test signature without publishing it.
-- **Import a private key** accepts an nsec or 64 hexadecimal characters. Verify the full public identifier before confirming.
-- **Create a new identity** generates a local key. Reveal it and keep an independent backup before continuing. Removing a local key or uninstalling the app can permanently remove access to that identity.
-
-Local keys are encrypted with an Android Keystore wrapping key. Local signing does not prompt for authentication on each post. Read [SECURITY.md](SECURITY.md) for the trust model.
-
 ## Writing and delivery
 
 The editor opens focused, with the current public identity, public visibility and relay count visible. It saves one draft locally after 300 ms of inactivity, on pause and before signing. An nsec-shaped string blocks saving and publishing. This check cannot identify every kind of secret. Drafts are stored in app-private preferences without additional encryption.
@@ -52,22 +67,36 @@ On failure, the draft stays available. Retrying an unchanged note with the same 
 
 ## Relays
 
+Relays receive the signed note, including links to any uploaded media. To add one, open **Settings → Relays** and enter its secure WebSocket address. The default list is below.
+
 - `wss://relay.damus.io`
 - `wss://nos.lol`
 - `wss://relay.nostr.band`
 - `wss://relay.primal.net`
 
+Settings shows recent per-relay outcomes. A debug build also accepts cleartext WebSockets for local tests. Resetting the list requires confirmation. Changing identity preserves relays and the draft.
 
-Settings accepts secure WebSocket URLs and shows recent per-relay outcomes. A debug build also accepts cleartext WebSockets for local tests. Resetting the list requires confirmation. Changing identity preserves relays and the draft.
+## Troubleshooting
+
+| What happened | What to do |
+| --- | --- |
+| The camera opened but nothing was posted | Accept the capture, review it in Shot and tap **Publish**. The widgets only open the camera. |
+| A custom upload could not be verified | Check the HTTPS base address and any separate CDN domain. The first server may already have the file. Choose the backup only if a second public copy is acceptable. |
+| The upload succeeded but delivery timed out | Check your public profile. If necessary, retry the unchanged draft in the same editor to reuse the uploaded URL and signed event. |
+| The signer asks twice | The first approval authorizes a file upload. The second signs the public note. Text-only notes need only the note signature. |
+| Android reports a conflicting package | Check the signing certificate. A debug installation and a public release can use different keys. Back up your identity before considering removal. Uninstalling erases app data. |
 
 ## Build and test
 
-Use JDK 17, Android SDK 36 and the included Gradle wrapper. Run from the Android directory.
+Use the included Gradle wrapper, JDK 17 or 21 and Android SDK 36. Run from the repository root.
 
-    ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease
+```sh
+cd android
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+```
 
-The debug APK is written to app/build/outputs/apk/debug/app-debug.apk. The release build uses R8 and produces an unsigned APK. Tests use synthetic keys and simulated relays. To inspect Compose renders, set NOSTR_SCREENSHOTS to an existing writable directory before running the debug unit tests.
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Use a separate test device or emulator with a disposable identity. The release task produces an unsigned, R8-optimized APK. Tests use synthetic keys and simulated relays. To inspect Compose renders, set `NOSTR_SCREENSHOTS` to an existing writable directory before running the debug unit tests.
 
-On a test handset, verify the signing certificate before replacing any installed build. Never uninstall an existing local identity to resolve a certificate mismatch. Check key backup first. Exercise share, rotation, offline retry, keyboard visibility, Back, widget and tile. Use an isolated test identity and a local test relay for delivery tests.
+On a handset, check sharing, rotation, offline retry, keyboard visibility, Back, the widgets and Quick Settings. Use a test relay for delivery tests. Verify the destination before sending any media.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for implementation details. CONTEXT.md and PLAN.md are historical development notes.
+[Architecture](ARCHITECTURE.md) · [Release signing and Zapstore](PUBLISHING.md) · [Mac guide](../mac/README.md)

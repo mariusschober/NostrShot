@@ -1,4 +1,4 @@
-> Historical 1.0.0 handoff. For 1.1.0 use [README.md](README.md) and [ARCHITECTURE.md](ARCHITECTURE.md). The older publishing, storage, crash and build notes below predate the recovery redesign.
+> **Historical notes.** For current features and build instructions, see the [platform guide](README.md) and [architecture](ARCHITECTURE.md).
 
 # CONTEXT.md — Project Handoff
 

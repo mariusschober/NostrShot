@@ -1,0 +1,24 @@
+repository: https://github.com/mariusschober/NostrShot
+release_source: ./android/dist/nostr-shot.apk
+metadata_sources: []
+name: Nostr Shot
+summary: Post notes, photos and videos to Nostr from your home screen.
+description: |
+  Open straight into a draft. Write a note, pick a photo or record a video, then tap **Publish**. There’s no feed to scroll through.
+
+  - Start from a widget, Quick Settings or the Android share menu for text.
+  - Give the camera its own home screen shortcut for photos or videos.
+  - Choose Original, Adaptive or Efficient quality. Shot removes GPS and camera tags on your device before upload.
+  - Sign with Amber or another NIP-55 signer, or use an encrypted local key.
+  - Choose your note relays and your Blossom media server independently.
+
+  Notes are public. The composer shows where your file will go. If your server fails, you decide whether to use the built-in backup for that post.
+tags: [nostr, social, photography]
+supported_nips: ["01", "19", "55", "92"]
+icon: ./docs/android/icon.png
+images:
+  - ./docs/android/photo.jpg
+  - ./docs/android/text.jpg
+  - ./docs/android/server.jpg
+  - ./docs/android/setup.jpg
+release_notes: ./android/CHANGELOG.md
