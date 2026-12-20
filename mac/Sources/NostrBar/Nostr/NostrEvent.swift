@@ -41,9 +41,9 @@ enum NostrEventFactory {
     }
 
     static func signedImageNote(
-        content: String, images: [ImageAttachment], urls: [URL], identity: NostrIdentity, now: Date = Date()
+        content: String, images: [ImageAttachment], uploads: [UploadedImage], identity: NostrIdentity, now: Date = Date()
     ) throws -> NostrEvent {
-        guard !images.isEmpty, images.count == urls.count else { throw EventError.invalidImageAttachment }
+        guard !images.isEmpty, images.count == uploads.count else { throw EventError.invalidImageAttachment }
         guard validImageCaption(content) else {
             throw EventError.invalidImageCaption
         }
@@ -51,17 +51,21 @@ enum NostrEventFactory {
         var imageURLs: [String] = []
         var tags: [[String]] = []
         var seenURLs = Set<URL>()
-        for (image, url) in zip(images, urls) {
-            guard BlossomClient.validImageMetadata(image),
-                  BlossomClient.blobURL(url.absoluteString, sha256: image.sha256) != nil else {
+        for (image, upload) in zip(images, uploads) {
+            let url = upload.url
+            guard BlossomClient.validImageMetadata(image), upload.sourceHash == image.sha256,
+                  BlossomClient.blobURL(url.absoluteString, sha256: upload.sha256) != nil,
+                  (1...ImagePreparation.maximumOutputBytes).contains(upload.byteCount),
+                  upload.mimeType.wholeMatch(of: /image\/[a-z0-9][a-z0-9.+-]*/) != nil,
+                  BlossomClient.validDimensions(upload.dimensions) else {
                 throw EventError.invalidImageAttachment
             }
             guard seenURLs.insert(url).inserted else { continue }
             imageURLs.append(url.absoluteString)
-            tags.append([
-                "imeta", "url \(url.absoluteString)", "m \(image.mimeType)", "x \(image.sha256)",
-                "dim \(image.width)x\(image.height)", "size \(image.byteCount)",
-            ])
+            var tag = ["imeta", "url \(url.absoluteString)", "m \(upload.mimeType)", "x \(upload.sha256)"]
+            if let dimensions = upload.dimensions { tag.append("dim \(dimensions)") }
+            tag.append("size \(upload.byteCount)")
+            tags.append(tag)
         }
 
         let links = imageURLs.joined(separator: "\n")

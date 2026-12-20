@@ -2,8 +2,26 @@ import CryptoKit
 import Darwin
 import Foundation
 
+/// Metadata of the publicly served bytes. Local attachments stay unchanged for recovery.
+struct UploadedImage: Sendable, Equatable {
+    let sourceHash: String
+    let url: URL
+    let sha256: String
+    let mimeType: String
+    let byteCount: Int
+    let dimensions: String?
+}
+
+extension UploadedImage {
+    init(original: ImageAttachment, url: URL) {
+        self.init(sourceHash: original.sha256, url: url, sha256: original.sha256,
+                  mimeType: original.mimeType, byteCount: original.byteCount,
+                  dimensions: "\(original.width)x\(original.height)")
+    }
+}
+
 protocol ImageUploading: Sendable {
-    func upload(_ image: ImageAttachment, file: URL, server: URL, author: String, keys: KeyManager) async throws -> URL
+    func upload(_ image: ImageAttachment, file: URL, server: URL, author: String, keys: KeyManager) async throws -> UploadedImage
 }
 
 enum BlossomError: LocalizedError, Equatable {
@@ -18,7 +36,7 @@ enum BlossomError: LocalizedError, Equatable {
         case .invalidServer: "Enter a valid HTTPS Blossom server URL."
         case .invalidImage: "This image has invalid attachment metadata."
         case .imageChanged: "The attachment file changed after it was added."
-        case .invalidResponse: "The Blossom server returned invalid image details."
+        case .invalidResponse: "Could not verify the uploaded image. The file may already be public."
         case .uploadRejected(let status): "The Blossom server rejected the upload (HTTP \(status))."
         }
     }
@@ -67,7 +85,7 @@ struct BlossomClient: ImageUploading {
         return "Nostr \(token)"
     }
 
-    func upload(_ image: ImageAttachment, file: URL, server: URL, author: String, keys: KeyManager) async throws -> URL {
+    func upload(_ image: ImageAttachment, file: URL, server: URL, author: String, keys: KeyManager) async throws -> UploadedImage {
         guard let origin = Self.serverURL(server.absoluteString) else { throw BlossomError.invalidServer }
         guard Self.validImageMetadata(image), file.isFileURL else { throw BlossomError.invalidImage }
         try Task.checkCancellation()
@@ -103,13 +121,52 @@ struct BlossomClient: ImageUploading {
         guard response.statusCode == 200 || response.statusCode == 201 else {
             throw BlossomError.uploadRejected(response.statusCode)
         }
-        guard data.count <= Self.maximumDescriptorBytes,
-              let descriptor = try? JSONDecoder().decode(BlobDescriptor.self, from: data),
-              descriptor.sha256 == image.sha256, descriptor.size == image.byteCount,
-              descriptor.type == image.mimeType || descriptor.type == "application/octet-stream",
-              descriptor.uploaded > 0,
-              let url = Self.blobURL(descriptor.url, sha256: image.sha256) else { throw BlossomError.invalidResponse }
-        return url
+        return try Self.receipt(data, image: image, origin: origin, author: author)
+    }
+
+    static func receipt(_ data: Data, image: ImageAttachment, origin: URL, author: String) throws -> UploadedImage {
+        guard data.count <= maximumDescriptorBytes,
+              let blob = try? JSONDecoder().decode(BlobDescriptor.self, from: data),
+              blob.uploaded > 0, (1...ImagePreparation.maximumOutputBytes).contains(blob.size),
+              let url = blobURL(blob.url, sha256: blob.sha256) else { throw BlossomError.invalidResponse }
+
+        if origin == defaultServerURL {
+            guard let host = url.host()?.lowercased(), (url.port ?? 443) == 443,
+                  let key = Data(hexString: author), key.count == 32,
+                  let npub = try? Bech32.encode(hrp: "npub", data: Array(key)),
+                  host == "nostr.build" || host.hasSuffix(".nostr.build") || host == "\(npub).blossom.band"
+            else { throw BlossomError.invalidResponse }
+        }
+        if blob.sha256 == image.sha256 {
+            guard blob.size == image.byteCount,
+                  blob.type == image.mimeType || blob.type == "application/octet-stream"
+            else { throw BlossomError.invalidResponse }
+            return UploadedImage(original: image, url: url)
+        }
+
+        // The default service can optimize even a raw PUT. Require an unambiguous
+        // NIP-94 link from the authorized original (ox) to the served file (x).
+        guard origin == defaultServerURL,
+              ["image/jpeg", "image/png", "image/webp", "image/avif"].contains(blob.type),
+              let tags = try? JSONDecoder().decode(Optimization.self, from: data).nip94 else {
+            throw BlossomError.invalidResponse
+        }
+        var values: [String: String] = [:]
+        for tag in tags {
+            guard let field = tag.first, ["ox", "x", "m", "url", "size", "dim"].contains(field) else { continue }
+            guard tag.count == 2, values[field] == nil else { throw BlossomError.invalidResponse }
+            values[field] = tag[1]
+        }
+        guard values["ox"] == image.sha256, values["x"] == blob.sha256, values["url"] == blob.url,
+              values["size"] == String(blob.size), values["m"] == blob.type,
+              validDimensions(values["dim"]) else { throw BlossomError.invalidResponse }
+        return UploadedImage(sourceHash: image.sha256, url: url, sha256: blob.sha256,
+                             mimeType: blob.type, byteCount: blob.size, dimensions: values["dim"])
+    }
+
+    static func validDimensions(_ dimensions: String?) -> Bool {
+        guard let dimensions else { return true }
+        return dimensions.wholeMatch(of: /[1-9][0-9]{0,5}x[1-9][0-9]{0,5}/) != nil
     }
 
     static func validImageMetadata(_ image: ImageAttachment) -> Bool {
@@ -195,6 +252,11 @@ private struct BlobDescriptor: Decodable {
     let size: Int
     let type: String
     let uploaded: Int
+}
+
+// Decode this extension only for optimized uploads. Exact copies need no NIP-94 fields.
+private struct Optimization: Decodable {
+    let nip94: [[String]]
 }
 
 private final class RejectRedirects: NSObject, URLSessionTaskDelegate {

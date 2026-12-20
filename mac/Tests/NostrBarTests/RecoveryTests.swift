@@ -299,12 +299,12 @@ private actor ImageHostFixture: ImageUploading {
     let fail: Bool
     init(fail: Bool = false) { self.fail = fail }
 
-    func upload(_ image: ImageAttachment, file: URL, server: URL, author: String, keys: KeyManager) async throws -> URL {
+    func upload(_ image: ImageAttachment, file: URL, server: URL, author: String, keys: KeyManager) async throws -> UploadedImage {
         guard try Data(contentsOf: file).count == image.byteCount else { throw BlossomError.imageChanged }
         requests.append((server, image.sha256))
         if image.width == 80 { try await Task.sleep(for: .milliseconds(90)) }
         if fail { throw BlossomError.uploadRejected(413) }
-        return server.appending(path: image.sha256 + ".png")
+        return UploadedImage(original: image, url: server.appending(path: image.sha256 + ".png"))
     }
 }
 

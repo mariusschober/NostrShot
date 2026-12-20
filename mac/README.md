@@ -1,5 +1,7 @@
 # Nostr Shot for Mac
 
+**Version 1.3.1** fixes photo uploads when the default Blossom server optimizes the image. It includes the redesigned menu bar icon and composer from 1.3.0. Liquid Glass controls are available on macOS 26 and later.
+
 Press **⌃⌥N**, type a note and press **⌘Return** to publish. Click the menu-bar plane for the composer or right-click it for settings, delivery status and recovery. No feed or Dock window.
 
 | Default | Action |
@@ -35,6 +37,8 @@ Settings lists the actual relay destinations. Removing the last disables publish
 Paste, drop into the composer, click the photo button or press **⌘O**. Add up to eight distinct still images, optionally type a caption, and press **⌘Return**. Use the × on a thumbnail to remove it. Nostr Shot accepts PNG, JPEG, HEIC, HEIF and TIFF up to 50 MiB and 100 megapixels per input. It applies orientation, strips source metadata including GPS, and prepares PNG or JPEG files locally with a maximum long edge of 2560 pixels and maximum size of 20 MiB.
 
 **Settings → Image hosting · Blossom** controls where the public files are uploaded. The default is [nostr.build](https://blossom.nostr.build/). To self-host, enter the HTTPS base URL of your Blossom server and click **Save**. Ports and path prefixes are supported, for example `https://media.example.com:8443/blossom`. The app appends `/upload`. Use a valid TLS certificate. **Reset** selects the public default. The separate WSS relay list controls delivery of the note. There is no automatic backup host.
+
+The default server can optimize an image and serve it from a link containing your public key under `blossom.band`. Shot checks that the server’s response identifies your original upload and uses the public copy’s hash, size, format and available dimensions in the note. Custom servers must preserve the prepared file’s bytes.
 
 Review the host shown in the composer before publishing. Until Publish, images stay local. Once an upload starts, files may become public even if delivery fails. Nostr Shot never requests removal of an uploaded file. If an upload is interrupted, right-click the menu-bar icon and choose **Unsent image post → Restore Draft** when your current draft is empty. Review your active account, host and relays before publishing again. Already uploaded images may be submitted again on this explicit retry.
 

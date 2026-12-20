@@ -57,16 +57,18 @@ struct BlossomTests {
         }
 
         let uploaded = try await client.upload(fixture.image, file: fixture.file, server: fixture.server, author: fixture.author, keys: fixture.keys)
-        #expect(uploaded == expected)
+        #expect(uploaded == UploadedImage(original: fixture.image, url: expected))
     }
 
     @Test func acceptsPreviouslyUploadedImageWithBareHashURL() async throws {
         let fixture = try Fixture()
         defer { fixture.removeFile() }
         let url = "https://blobs.example/my/blossom/\(fixture.image.sha256)"
-        let client = BlossomClient { request in try fixture.response(to: request, url: url, status: 200) }
+        let client = BlossomClient { request in
+            try fixture.response(to: request, url: url, status: 200, overrides: ["nip94": ["optional": true]])
+        }
         let uploaded = try await client.upload(fixture.image, file: fixture.file, server: fixture.server, author: fixture.author, keys: fixture.keys)
-        #expect(uploaded.absoluteString == url)
+        #expect(uploaded.url.absoluteString == url)
     }
 
     @Test func authorizesExplicitIPServerWithHashScope() async throws {
@@ -140,7 +142,7 @@ struct BlossomTests {
         let tag = ["imeta", "url \(url.absoluteString)", "m image/png", "x \(image.sha256)", "dim 1x1", "size \(image.byteCount)"]
 
         for caption in ["", "Caption with \"quotes\" and a newline\nEnd."] {
-            let event = try await fixture.keys.signImageNote(content: caption, images: [image], urls: [url], author: fixture.author)
+            let event = try await fixture.keys.signImageNote(content: caption, images: [image], uploads: [UploadedImage(original: image, url: url)], author: fixture.author)
             #expect(event.content == (caption.isEmpty ? url.absoluteString : "\(caption)\n\n\(url.absoluteString)"))
             #expect(event.tags == [tag])
             #expect(event.kind == 1)
@@ -149,10 +151,93 @@ struct BlossomTests {
         }
 
         await #expect(throws: EventError.authorChanged) {
-            try await fixture.keys.signImageNote(content: "", images: [image], urls: [url], author: "different author")
+            try await fixture.keys.signImageNote(content: "", images: [image], uploads: [UploadedImage(original: image, url: url)], author: "different author")
         }
         await #expect(throws: EventError.invalidImageAttachment) {
-            try await fixture.keys.signImageNote(content: "", images: [image], urls: [], author: fixture.author)
+            try await fixture.keys.signImageNote(content: "", images: [image], uploads: [], author: fixture.author)
+        }
+    }
+
+    @Test func acceptsCapturedNostrBuildResponseOnlyForItsAuthor() throws {
+        // Shared fixture from the real HTTP 201 response for a generated 96×96 JPEG.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appending(path: "android/app/src/test/resources/nostr-build-optimized.json"))
+        let image = ImageAttachment(
+            sha256: "d5ac272fbb6ecb469a80c754192a40dd2aec2195551fb00ee1d29a1dd2058af2",
+            mimeType: "image/jpeg", width: 96, height: 96, byteCount: 1232
+        )
+        let npub = "npub1yerrrcz2uvjsfzn09swfyxr3p03w38y60tkhcn9tlkj7g2c2xews3pag9w"
+        let author = hexEncode(try Bech32.decode(npub).data)
+        let origin = BlossomClient.defaultServerURL
+        let result = try BlossomClient.receipt(data, image: image, origin: origin, author: author)
+        #expect(result.sourceHash == image.sha256)
+        #expect(result.sha256 == "66a3a038a40910d068910e660afb516fefb6f8271e0450f5faadd83961b70480")
+        #expect(result.url.absoluteString == "https://\(npub).blossom.band/\(result.sha256).jpg")
+        #expect(result.dimensions == "96x96")
+        #expect(result.byteCount == 671)
+        #expect(throws: BlossomError.invalidResponse) {
+            try BlossomClient.receipt(data, image: image, origin: origin, author: String(repeating: "0", count: 64))
+        }
+        #expect(throws: BlossomError.invalidResponse) {
+            try BlossomClient.receipt(data, image: image, origin: URL(string: "https://other.example")!, author: author)
+        }
+    }
+
+    @Test func signsPublicMetadataAfterOptimization() async throws {
+        let fixture = try Fixture()
+        defer { fixture.removeFile() }
+        let hash = String(repeating: "ab", count: 32)
+        let url = "https://image.nostr.build/\(hash).jpg"
+        let tags = [["ox", fixture.image.sha256], ["x", hash], ["m", "image/jpeg"], ["size", "512"], ["url", url]]
+        for withDimensions in [false, true] {
+            let client = BlossomClient { request in
+                #expect(request.value(forHTTPHeaderField: "X-SHA-256") == fixture.image.sha256)
+                #expect(request.httpBody == fixture.body)
+                return try fixture.response(to: request, url: url, status: withDimensions ? 201 : 200, overrides: [
+                    "sha256": hash, "size": 512, "type": "image/jpeg",
+                    "nip94": withDimensions ? tags + [["dim", "48x32"]] : tags
+                ])
+            }
+            let upload = try await client.upload(fixture.image, file: fixture.file, server: BlossomClient.defaultServerURL,
+                                                 author: fixture.author, keys: fixture.keys)
+            let event = try await fixture.keys.signImageNote(content: "Caption", images: [fixture.image],
+                                                             uploads: [upload], author: fixture.author)
+            var tag = ["imeta", "url \(url)", "m image/jpeg", "x \(hash)"]
+            if withDimensions { tag.append("dim 48x32") }
+            tag.append("size 512")
+            #expect(event.tags == [tag])
+            #expect(event.content == "Caption\n\n\(url)")
+            #expect(NostrEventFactory.internallyValid(event))
+        }
+    }
+
+    @Test func rejectsUnlinkedOptimizationsAndUntrustedHosts() throws {
+        let fixture = try Fixture()
+        defer { fixture.removeFile() }
+        let hash = String(repeating: "cd", count: 32)
+        let url = "https://image.nostr.build/\(hash).png"
+        let tags = [["ox", fixture.image.sha256], ["x", hash], ["m", "image/png"], ["size", "51"], ["url", url]]
+        func reject(_ fields: [[String]], link: String) throws {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "uploaded": 1, "url": link, "sha256": hash, "size": 51, "type": "image/png", "nip94": fields
+            ] as [String: Any])
+            #expect(throws: BlossomError.invalidResponse) {
+                try BlossomClient.receipt(data, image: fixture.image, origin: BlossomClient.defaultServerURL,
+                                          author: fixture.author)
+            }
+        }
+        for i in tags.indices {
+            var changed = tags
+            changed[i][1] = "wrong"
+            try reject(changed, link: url)
+        }
+        try reject([], link: url)
+        try reject(tags + [tags[0]], link: url)
+        try reject(tags + [["dim", "10x20\ninjected"]], link: url)
+        for host in ["nostr.build.example", "other.blossom.band", "image.nostr.build:8443"] {
+            let link = "https://\(host)/\(hash).png"
+            try reject(Array(tags.dropLast()) + [["url", link]], link: link)
         }
     }
 

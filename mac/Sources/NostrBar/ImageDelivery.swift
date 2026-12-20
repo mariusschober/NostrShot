@@ -26,10 +26,10 @@ extension AppServices {
             }
             do {
                 guard networkMonitor.isSatisfied else { throw URLError(.notConnectedToInternet) }
-                let urls = try await uploadFiles(post)
+                let uploads = try await uploadFiles(post)
                 guard stillAuthorized(post) else { throw CancellationError() }
                 let event = try await keyManager.signImageNote(content: post.caption.trimmingCharacters(in: .whitespacesAndNewlines),
-                    images: post.images.map(\.image), urls: urls, author: post.author)
+                    images: post.images.map(\.image), uploads: uploads, author: post.author)
                 guard stillAuthorized(post), event.pubkey == post.author else { throw CancellationError() }
                 let signed = PendingNote(event: event, destinations: post.destinations)
                 try notes.finish(post, signed: signed)
@@ -48,14 +48,14 @@ extension AppServices {
     }
 
     /// Keep a small number of active uploads and retain the user's chosen order.
-    private func uploadFiles(_ post: ImagePost) async throws -> [URL] {
+    private func uploadFiles(_ post: ImagePost) async throws -> [UploadedImage] {
         let files = notes.files
         let uploader = self.uploader
         let keys = keyManager
-        return try await withThrowingTaskGroup(of: (Int, URL).self) { group in
-            var results = [Int: URL]()
+        return try await withThrowingTaskGroup(of: (Int, UploadedImage).self) { group in
+            var results = [Int: UploadedImage]()
             for (index, item) in post.images.enumerated() {
-                if index >= 2, let (position, url) = try await group.next() { results[position] = url }
+                if index >= 2, let (position, receipt) = try await group.next() { results[position] = receipt }
                 guard stillAuthorized(post) else { throw CancellationError() }
                 group.addTask {
                     try Task.checkCancellation()
@@ -63,7 +63,7 @@ extension AppServices {
                         server: post.server, author: post.author, keys: keys))
                 }
             }
-            for try await (index, url) in group { results[index] = url }
+            for try await (index, receipt) in group { results[index] = receipt }
             guard results.count == post.images.count else { throw CancellationError() }
             return post.images.indices.compactMap { results[$0] }
         }

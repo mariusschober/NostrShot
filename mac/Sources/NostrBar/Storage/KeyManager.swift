@@ -103,9 +103,9 @@ actor KeyManager {
         try NostrEventFactory.signedNote(content: content, identity: signingIdentity(), now: now)
     }
 
-    func signImageNote(content: String, images: [ImageAttachment], urls: [URL], author: String) throws -> NostrEvent {
+    func signImageNote(content: String, images: [ImageAttachment], uploads: [UploadedImage], author: String) throws -> NostrEvent {
         try NostrEventFactory.signedImageNote(
-            content: content, images: images, urls: urls, identity: signingIdentity(author: author)
+            content: content, images: images, uploads: uploads, identity: signingIdentity(author: author)
         )
     }
 

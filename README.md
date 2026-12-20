@@ -43,7 +43,7 @@ You can [use your own Blossom server](android/README.md#choose-a-blossom-server)
 
 ## On your Mac
 
-**Mac 1.3.0** brings Nostr Shot to the menu bar. Press **⌃⌥N** to open the composer, **⌘O** to attach images, and **⌘Return** to publish. The composer prepares its editor after launch and keeps your place when you reopen a draft. It uses Liquid Glass on macOS 26 and later, with a translucent fallback on earlier versions.
+**Mac 1.3.1** supports images optimized by the default Blossom server. Click the plane in the menu bar or press **⌃⌥N** to open the composer, **⌘O** to attach images, and **⌘Return** to publish. The composer prepares its editor after launch and keeps your place when you reopen a draft. It uses Liquid Glass on macOS 26 and later, with a translucent fallback on earlier versions.
 
 [Build Nostr Shot for Mac](mac/README.md#build-and-verification) · [Upgrade from NostrBar](mac/README.md#upgrading-from-nostrbar) · [Keyboard shortcuts](mac/README.md)
 
