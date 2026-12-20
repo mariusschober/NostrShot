@@ -1,4 +1,4 @@
-# NostrBar — Architecture
+# Nostr Shot for Mac
 
 ## Goal
 
@@ -28,6 +28,8 @@ Sources/NostrBar/
     ├── ComposerController.swift panel lifecycle, publish pipeline
     ├── ComposerPanel.swift      NSPanel (floating, joins all spaces)
     ├── ComposerView.swift       SwiftUI chrome (footer, background)
+    ├── ShotMark.swift           vector shared by the app icon, menu bar and Publish button
+    ├── ShotStyle.swift          glass, color and accessibility treatments
     ├── ComposerTextView.swift   AppKit NSTextView bridge (the editor)
     ├── SettingsView.swift       account / shortcut / relays / general
     ├── SetupView.swift          first-run key import
@@ -40,7 +42,7 @@ Sources/NostrBar/
 The app needs a sliver of Nostr: kind-1 events, `["EVENT"]`, `["OK"]`, bech32 keys. A full SDK would pull far more surface than the product uses. The protocol layer is ~400 auditable lines. Cryptography is **not** hand-rolled: `swift-secp256k1` (P256K product) provides BIP-340 Schnorr via libsecp256k1, verified in our tests against official BIP-340 vectors. It is the only actively maintained Swift secp256k1 package (the older GreenAddress/bitmark/Sjors packages are gone).
 
 ### SwiftPM + bundle script instead of .xcodeproj
-Everything is buildable and testable from the CLI (`swift build`, `swift test`); `scripts/build_app.sh` assembles and ad-hoc-signs `build/NostrBar.app` with `LSUIElement`. A hand-maintained pbxproj would add fragility without benefit at this size.
+Everything is buildable and testable from the CLI (`swift build`, `swift test`); `scripts/build_app.sh` assembles and ad-hoc-signs `build/Nostr Shot.app` with `LSUIElement`. A hand-maintained pbxproj would add fragility without benefit at this size.
 
 ### Manual canonical serialization
 NIP-01 requires specific escaping (`\n`, `\"`, `\\`, `\r`, `\t`, `\b`, `\f`) and **verbatim** UTF-8 for everything else. `JSONSerialization` escapes non-ASCII (`\uXXXX`), which would change event IDs. `NostrEventFactory.escape` implements exactly the spec.
@@ -52,25 +54,25 @@ BIP-340 Schnorr signs the 32-byte event id itself (not a re-hash). Caught by tes
 One RelayConnection actor owns each relay and tags callbacks with a socket generation. Live status snapshots flow through AsyncStream. A 60-second keepalive and wake probes replace unresponsive sockets. Each caller gets a deadline covering opening, sending and acknowledgment. Duplicate in-flight IDs share one transmission. The pool reports progress on each response and only targets original destinations still configured.
 
 ### Editor ownership
-The `NSTextView` is the source of truth while the user types: `didChangeText` reports upward into the binding and records the reported value; SwiftUI updates only write into the view when the change came from outside (dictation, prefill, draft restore). Writing renders back over newer keystrokes would eat input and reset the caret — a failure mode the ownership rule eliminates by construction.
+The native editor owns typing and selection. Its callback updates the draft synchronously. SwiftUI refreshes when Publish changes availability or when an external edit such as dictation, capture or restoration needs to reach the editor. TextKit measurement is invalidated on text or viewport changes. One task tracks the latest 200 ms autosave deadline per burst. Dismissal, quit and publish flush the draft.
 
 ### Optimistic close with guaranteed restoration
 The composer flushes unpersisted text and asks KeyManager to sign. NoteStore atomically replaces the draft with the signed event and its destinations before the panel closes. The first acceptance removes that pending event. An interrupted or unconfirmed event stays separate from every newer draft. Recovery requires user action. The menu exposes the last acceptance, review and explicit retry.
 
 ### On-device dictation
-A dedicated shortcut (⌃⌥D) opens the composer listening: Apple's `SFSpeechRecognizer` with `requiresOnDeviceRecognition` streams the transcript into the editor. The same key stops, ⌘↩ stops-and-publishes, Esc stops-and-closes. Microphone + speech permissions are requested on first use; nothing is visible in the normal typing interface. The NVIDIA ASR models (Canary/Nemotron) were assessed and deferred: they are NeMo/PyTorch models with no native Swift runtime — a CoreML conversion project — while Apple's stack is native, private, streaming, and free of app-size cost.
+A dedicated shortcut (⌃⌥D) opens the composer listening: Apple's `SFSpeechRecognizer` with `requiresOnDeviceRecognition` streams the transcript into the editor. The same key stops, ⌘↩ stops-and-publishes, Esc stops-and-closes. The microphone button also starts and stops dictation. Permissions are requested on first use. The NVIDIA ASR models (Canary/Nemotron) were assessed and deferred: they are NeMo/PyTorch models with no native Swift runtime — a CoreML conversion project — while Apple's stack is native, private, streaming, and free of app-size cost.
 
 ### Selection capture
-⌃⌥⇧N reads the frontmost app's selected text via the Accessibility API (`kAXSelectedTextAttribute`) *before* activating NostrBar, then opens the composer pre-filled. This is the only feature requiring the Accessibility permission; the first press triggers Apple's standard grant dialog.
+⌃⌥⇧N reads the frontmost app's selected text via the Accessibility API (`kAXSelectedTextAttribute`) *before* activating Nostr Shot, then opens the composer pre-filled. This is the only feature requiring the Accessibility permission; the first press triggers Apple's standard grant dialog.
 
 ### Feel
-Open: 120 ms fade + 0.98→1.0 scale; close: 90 ms fade (both skipped under Reduce Motion). Success/failure ticks are synthesized PCM (no assets). The menu-bar icon switches to `exclamationmark.bubble` while *every* configured relay is disconnected (event-driven from relay state changes, no polling). "Copy Last Note Link" in the menu writes the NIP-19 `nevent1…` reference of the latest accepted note.
+The panel opens and closes without a transition. The menu-bar plane changes to `exclamationmark.circle.fill` when all relays disconnect. Event-driven updates require no polling. The menu can copy an accepted note’s NIP-19 link. Success and failure tones use synthesized PCM.
 
 ### Keychain at launch is asynchronous
 Keychain validation of an ad-hoc-re-signed binary can take seconds. The composer therefore opens synchronously on the hotkey (inside the user-interaction window macOS grants focus in), while identity loads in a background task. Signing happens at publish time; if no identity exists then, the setup window opens.
 
 ### AppKit where it matters, SwiftUI where it's cheaper
-The composer is an `NSPanel` (floating level, joins all spaces, fullscreen-auxiliary, transparent full-size-content titlebar) hosting SwiftUI. The editor is a direct `NSTextView` bridge — exact inset control, vertically balanced short text (Spotlight-style; re-centered in `draw`/`setFrameSize` since `layout()` never fires in non-autolayout hierarchies), native undo/redo/copy/paste, and a placeholder drawn inside the view so it always matches the text origin. The caret location persists with the draft and is restored on reopen. ⌘Return/Escape are handled by a local `NSEvent` monitor installed while the panel is key.
+The borderless floating `NSPanel` joins all spaces and supports full screen. A launch-time layout pass prepares the hidden editor without activating the app. Reopening retains the native text view, selection and undo stack. A local event monitor handles ⌘Return and Escape. macOS 26 and later use Liquid Glass controls. Earlier versions use standard materials. The backdrop respects Reduce Transparency and pressed-state motion respects Reduce Motion.
 
 ### Global shortcut
 `KeyboardShortcuts` (Sindre Sorhus) — Carbon `RegisterEventHotKey` under the hood: global, no Accessibility permission, sandbox-compatible, negligible idle cost, ships a native recorder for Settings.
@@ -81,7 +83,7 @@ The composer is an `NSPanel` (floating level, joins all spaces, fullscreen-auxil
 
 ## Development hooks
 
-`NOSTRBAR_DEBUG_COMPOSER=1 build/NostrBar.app/Contents/MacOS/NostrBar` opens the composer at launch (used for automated UI inspection; harmless in production).
+`NOSTRBAR_DEBUG_COMPOSER=1 "build/Nostr Shot.app/Contents/MacOS/NostrShot"` opens the composer at launch (used for automated UI inspection; harmless in production).
 
 ## Image delivery in 1.2
 

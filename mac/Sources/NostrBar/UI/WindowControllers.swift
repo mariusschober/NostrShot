@@ -8,7 +8,7 @@ final class SettingsWindowController {
 
     init(services: AppServices) {
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 500, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 530, height: 610),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -31,7 +31,7 @@ final class SetupWindowController {
 
     init(services: AppServices, mode: SetupView.Mode, onDone: @escaping () -> Void) {
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 410, height: 280),
+            contentRect: NSRect(x: 0, y: 0, width: 450, height: 280),
             styleMask: [.titled],
             backing: .buffered,
             defer: false

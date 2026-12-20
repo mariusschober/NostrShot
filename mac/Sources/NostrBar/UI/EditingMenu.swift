@@ -7,7 +7,7 @@ enum EditingMenu {
     static func install() {
         let main = NSMenu()
         let application = NSMenu(title: AppConstants.productName)
-        application.addItem(withTitle: "Quit NostrBar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        application.addItem(withTitle: "Quit "+AppConstants.productName, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         main.addItem(withTitle: application.title, action: nil, keyEquivalent: "").submenu = application
 
         let edit = NSMenu(title: "Edit")

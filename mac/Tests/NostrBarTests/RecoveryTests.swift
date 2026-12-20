@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Security
 import Testing
 import os
@@ -134,6 +135,32 @@ struct RecoveryTests {
         #expect(store.unreadable)
         #expect(throws: NoteStore.Failure.self) { try store.saveDraft("overwrite", cursor: 0) }
         #expect(try Data(contentsOf: file) == damaged)
+    }
+
+    @Test func typingRefreshesPublishOnlyOnStateChangesAndSavesTheLatestDraft() async throws {
+        _ = NSApplication.shared
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let services = await service(accept: true)
+        let controller = ComposerController(services: services)
+        let updates = OSAllocatedUnfairLock(initialState: 0)
+        let subscription = controller.objectWillChange.sink { _ in updates.withLock { $0 += 1 } }
+        defer { subscription.cancel() }
+
+        controller.userTyped("  \n")
+        #expect(!controller.hasBody)
+        controller.userTyped("  ✈️")
+        #expect(controller.hasBody)
+        for length in 1...64 { controller.userTyped(String(repeating: "a", count: length)) }
+        #expect(updates.withLock { $0 } == 1)
+        try await waitFor { services.notes.state.draft == String(repeating: "a", count: 64) }
+        controller.userTyped("  ")
+        #expect(!controller.hasBody)
+        controller.text = "Restored"
+        controller.text = "Replacement"
+        #expect(updates.withLock { $0 } == 4)
+        controller.hide()
+        #expect(services.notes.state.draft == "Replacement")
+        await services.relayPool.shutdownAll()
     }
 
     @Test func reverseFailuresKeepNewestDraftAndMenuAccurate() async throws {

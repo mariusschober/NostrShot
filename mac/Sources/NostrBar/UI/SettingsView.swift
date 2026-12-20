@@ -3,6 +3,7 @@ import SwiftUI
 import ServiceManagement
 
 struct SettingsView: View {
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject var services: AppServices
     @State private var showingKey = false
     @State private var address = ""
@@ -20,6 +21,25 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                ShotIdentity(title: AppConstants.productName, subtitle: "Version " + AppConstants.version)
+                Spacer()
+                let online = services.relays.filter { states[$0] == .connected }.count
+                Label("\(online) of \(services.relays.count) connected", systemImage: "network")
+                    .foregroundStyle(scheme == .dark ? Color.white : ShotStyle.ink)
+                    .font(.callout.weight(.medium)).padding(.horizontal, 14).padding(.vertical, 8)
+                    .shotGlass()
+            }
+            .padding(.horizontal, 20).padding(.vertical, 10)
+            options
+        }
+        .frame(width: 530, height: 610)
+        .background(ShotBackdrop())
+        .tint(ShotStyle.violet)
+    }
+
+    private var options: some View {
         Form {
             Section("Account") {
                 HStack {
@@ -114,7 +134,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 500, height: 560)
+        .scrollContentBackground(.hidden)
         .task {
             for await snapshot in await services.relayPool.statusUpdates() {
                 states = Dictionary(uniqueKeysWithValues: snapshot.map { ($0.url, $0.state) })
@@ -135,7 +155,7 @@ struct SettingsView: View {
         do {
             try LaunchAtLogin.setEnabled(enabled)
             loginError = SMAppService.mainApp.status == .requiresApproval
-                ? "Approve NostrBar in System Settings → Login Items." : nil
+                ? "Approve Nostr Shot in System Settings → Login Items." : nil
         } catch { loginError = "Couldn’t update the login item." }
         login = LaunchAtLogin.isEnabled
     }

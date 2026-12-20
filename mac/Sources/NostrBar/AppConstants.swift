@@ -4,10 +4,10 @@ import KeyboardShortcuts
 /// Central product constants. Rename the app by editing this file and
 /// re-running scripts/build_app.sh.
 enum AppConstants {
-    static let productName = "NostrBar"
+    static let productName = "Nostr Shot"
     static let bundleIdentifier = "com.nostrbar.app"
     static let loggingSubsystem = "app.nostrbar"
-    static let version = "1.2.0"
+    static let version = "1.3.0"
 
     /// Keychain service name for the private key item.
     static let keychainService = bundleIdentifier

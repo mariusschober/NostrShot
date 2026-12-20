@@ -12,8 +12,8 @@ struct SetupView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(mode == .initial ? "Add your Nostr account" : "Change your Nostr account")
-                .font(.headline)
+            ShotIdentity(title: AppConstants.productName,
+                         subtitle: mode == .initial ? "Add your Nostr account" : "Change your Nostr account")
             if let preview {
                 Text("Public identity for future posts")
                 Text(preview).font(.system(.callout, design: .monospaced))
@@ -26,6 +26,7 @@ struct SetupView: View {
                 Text("Your private key stays in this Mac’s Keychain.")
                 SecureField("nsec1… or 64 hex characters", text: $keyInput)
                     .textFieldStyle(.roundedBorder)
+                    .controlSize(.large)
                     .disabled(busy)
             }
             if let errorText { Text(errorText).foregroundStyle(.red) }
@@ -39,16 +40,20 @@ struct SetupView: View {
                 .disabled(busy)
                 if preview == nil {
                     Button("Review Account") { check() }
+                        .shotPrimary()
                         .keyboardShortcut(.defaultAction)
                         .disabled(keyInput.isEmpty || busy)
                 } else {
                     Button(mode == .initial ? "Use Account" : "Replace Key") { commit() }
+                        .shotPrimary()
                         .disabled(busy || services.changingIdentityBlocked || services.replacingKey)
                 }
             }
         }
         .padding(22)
-        .frame(width: 410)
+        .frame(width: 450)
+        .background(ShotBackdrop())
+        .tint(ShotStyle.violet)
         .interactiveDismissDisabled(busy)
     }
 

@@ -86,17 +86,24 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         let needsAttention = pending || services.imagePosts.contains { !services.uploading.contains($0.id) } || services.recoveryError != nil || services.relays.isEmpty ||
             (services.account != .loading && services.account.publicKey == nil)
         statusItem?.button?.image = Self.icon(allRelaysDown: allRelaysDown || needsAttention)
-        statusItem?.button?.toolTip = pending ? "Review unconfirmed notes" : allRelaysDown ? "Relays disconnected" : "NostrBar"
+        statusItem?.button?.toolTip = pending ? "Review unconfirmed notes" : allRelaysDown ? "Relays disconnected" : AppConstants.productName
     }
 
     // Cached template images to avoid repeated SF Symbol rasterization on health flips.
     private static let iconNormal: NSImage? = {
-        let img = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: AppConstants.productName)
-        img?.isTemplate = true
+        let img = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+            guard let cg = NSGraphicsContext.current?.cgContext else { return false }
+            cg.addPath(ShotMark.outline(in: rect, flipped: false))
+            cg.setFillColor(CGColor(gray: 0, alpha: 1))
+            cg.fillPath()
+            return true
+        }
+        img.accessibilityDescription = AppConstants.productName
+        img.isTemplate = true
         return img
     }()
     private static let iconDown: NSImage? = {
-        let img = NSImage(systemSymbolName: "exclamationmark.bubble", accessibilityDescription: AppConstants.productName)
+        let img = NSImage(systemSymbolName: "exclamationmark.circle.fill", accessibilityDescription: AppConstants.productName)
         img?.isTemplate = true
         return img
     }()
@@ -114,6 +121,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         if let shortcut = KeyboardShortcuts.getShortcut(for: .newPost) {
             newPost.setShortcut(shortcut)
         }
+        newPost.image = Self.iconNormal
         menu.addItem(newPost)
 
         let capture = NSMenuItem(title: "Capture Selection", action: #selector(captureClicked), keyEquivalent: "")
@@ -121,6 +129,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         if let shortcut = KeyboardShortcuts.getShortcut(for: .captureSelection) {
             capture.setShortcut(shortcut)
         }
+        capture.image = NSImage(systemSymbolName: "text.cursor", accessibilityDescription: nil)
         menu.addItem(capture)
 
         let dictate = NSMenuItem(title: "Dictate", action: #selector(dictateClicked), keyEquivalent: "")
@@ -128,6 +137,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         if let shortcut = KeyboardShortcuts.getShortcut(for: .startDictation) {
             dictate.setShortcut(shortcut)
         }
+        dictate.image = NSImage(systemSymbolName: "mic", accessibilityDescription: nil)
         menu.addItem(dictate)
 
         menu.addItem(.separator())
@@ -165,6 +175,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
         let settings = NSMenuItem(title: "Settings…", action: #selector(settingsClicked), keyEquivalent: ",")
         settings.target = self
+        settings.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
         menu.addItem(settings)
 
         let quit = NSMenuItem(

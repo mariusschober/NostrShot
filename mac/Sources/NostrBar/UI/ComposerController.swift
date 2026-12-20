@@ -12,11 +12,32 @@ final class ComposerController: NSObject, ObservableObject {
     }
 
     @Published private(set) var phase: Phase = .idle
-    @Published var text: String {
-        didSet { scheduleDraftSave() }
+    // Native typing already updated NSTextView. Refresh SwiftUI only when the
+    // action changes state. External edits still need a native editor sync.
+    private var draft: String
+    private(set) var hasBody: Bool
+    var text: String {
+        get { draft }
+        set { replaceText(newValue, fromEditor: false) }
+    }
+
+    private static func hasContent(_ value: String) -> Bool {
+        value.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+    }
+
+    func userTyped(_ value: String) {
+        replaceText(value, fromEditor: true)
+    }
+
+    private func replaceText(_ value: String, fromEditor: Bool) {
+        let hasContent = Self.hasContent(value)
+        if !fromEditor || hasContent != hasBody { objectWillChange.send() }
+        draft = value
+        hasBody = hasContent
+        scheduleDraftSave()
     }
     @Published private(set) var isListening = false
-    /// Incremented every time the composer becomes visible; drives refocusing.
+    /// An external edit needs to restore the requested selection on the next render.
     @Published private(set) var focusToken = 0
     /// Restore the selection on focus without resetting it on each keypress.
     @Published private(set) var requestedSelection = NSRange(location: 0, length: 0)
@@ -51,7 +72,8 @@ final class ComposerController: NSObject, ObservableObject {
         self.dictation = dictation
         self.services = services
         images = services.notes.state.images ?? []
-        text = services.notes.state.draft
+        draft = services.notes.state.draft
+        hasBody = Self.hasContent(services.notes.state.draft)
         selection.location = max(0, min(services.notes.state.cursor, services.notes.state.draft.utf16.count))
         requestedSelection = selection
         panel = ComposerPanel(content: NSView())
@@ -66,12 +88,24 @@ final class ComposerController: NSObject, ObservableObject {
         panel.onResignKey = { [weak self] in self?.handleResignKey() }
     }
 
+    // Build the native editor once during idle time, without ordering a window
+    // or activating the application. No keyboard focus is taken from other apps.
+    func prepareEditor() {
+        guard !isVisible, editor == nil else { return }
+        positionOnActiveScreen()
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.initialFirstResponder = editor
+        // Prepare the backing store without making the panel key or visible.
+        // Recheck the screen on every real invocation in case the mouse moved.
+        panel.display()
+    }
+
     // MARK: - Visibility
 
     func showOrFocus(prefill: String? = nil) {
         if !isVisible {
             positionOnActiveScreen()
-            phase = .idle
+            if phase != .idle { phase = .idle }
         }
         if let prefill, !services.signing, !services.notes.unreadable {
             stopDictation()
@@ -85,10 +119,15 @@ final class ComposerController: NSObject, ObservableObject {
             remember(previous, name: "Capture")
             phase = .idle
         }
-        requestedSelection = selection
-        focusToken += 1
+        // The reused NSTextView already owns the selection during ordinary
+        // reopens. Only external changes require a SwiftUI selection update.
+        if prefill != nil || editor == nil || editor?.string != text || editor?.selectedRange() != selection {
+            if requestedSelection != selection { requestedSelection = selection }
+            focusToken += 1
+        }
         installKeyMonitor()
         bringToFront()
+        if let editor, panel.firstResponder !== editor { panel.makeFirstResponder(editor) }
     }
 
     // External edits bypass NSTextView typing. Give each capture or entire
@@ -109,17 +148,19 @@ final class ComposerController: NSObject, ObservableObject {
 
     func selectionChanged(_ range: NSRange) {
         guard isVisible, !isListening, !isClosing, !services.signing else { return }
+        guard range != selection else { return }
+        let moved = selection.location != range.location
         selection = range
-        scheduleDraftSave()
+        if moved { scheduleDraftSave() }
     }
 
     func hide() {
         guard !isClosing else { return }
         isClosing = true
         stopDictation()
-        flushDraftSave()
         removeKeyMonitor()
         if isVisible { panel.orderOut(nil) }
+        flushDraftSave()
         isClosing = false
     }
 
@@ -128,7 +169,7 @@ final class ComposerController: NSObject, ObservableObject {
         // The modern activate() refuses to steal focus unless called within a
         // user-interaction context; launchers and palettes have relied on
         // ignoringOtherApps for this exact scenario for years.
-        NSApp.activate(ignoringOtherApps: true)
+        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
         panel.makeKeyAndOrderFront(nil)
         if !panel.isVisible {
             // Background accessory apps sometimes have orderFront ignored.
@@ -142,12 +183,18 @@ final class ComposerController: NSObject, ObservableObject {
         hide()
     }
 
+    private var saveDeadline = ContinuousClock.now
     private func scheduleDraftSave() {
-        draftSaveTask?.cancel()
+        // Cursor and text notifications often arrive together. One sleeper per
+        // burst keeps the original 200 ms debounce without task churn per key.
+        saveDeadline = .now + .milliseconds(200)
+        guard draftSaveTask == nil else { return }
         draftSaveTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(200)) }
-            catch { return }
-            self?.flushDraftSave()
+            while let deadline = self?.saveDeadline, deadline > .now {
+                do { try await Task.sleep(until: deadline, clock: .continuous) }
+                catch { return }
+            }
+            if !Task.isCancelled { self?.flushDraftSave() }
         }
     }
 
@@ -168,7 +215,7 @@ final class ComposerController: NSObject, ObservableObject {
             x: visibleFrame.midX - size.width / 2,
             y: visibleFrame.midY - size.height / 2
         )
-        panel.setFrameOrigin(origin)
+        if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
     }
 
     // MARK: - Publishing
@@ -380,7 +427,7 @@ final class ComposerController: NSObject, ObservableObject {
     // MARK: - Key handling
 
     private func installKeyMonitor() {
-        removeKeyMonitor()
+        guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             self?.handleKeyEvent(event) ?? event
         }

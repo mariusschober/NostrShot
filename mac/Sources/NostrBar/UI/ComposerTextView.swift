@@ -5,8 +5,9 @@ import SwiftUI
 /// insets and vertical balance, native undo/redo/copy/paste, immediate
 /// first responder.
 struct ComposerTextEditor: NSViewRepresentable {
-    @Binding var text: String
-    /// Incremented whenever the composer becomes visible; refocuses the editor.
+    var readText: () -> String
+    var onEdit: (String) -> Void
+    /// External edits can request a new selection and focus.
     var focusToken: Int
     var requestedSelection: NSRange
     var onReady: (ComposerTextView) -> Void
@@ -25,6 +26,7 @@ struct ComposerTextEditor: NSViewRepresentable {
         let textView = Self.makeTextView()
         textView.isEditable = !readOnly
         textView.delegate = context.coordinator
+        let text = readText()
         textView.string = text
         context.coordinator.lastReportedText = text
         context.coordinator.selectionHandler = onSelectionChange
@@ -35,7 +37,7 @@ struct ComposerTextEditor: NSViewRepresentable {
         let coordinator = context.coordinator
         textView.onTextChange = { value in
             coordinator.lastReportedText = value
-            text = value
+            onEdit(value)
         }
 
         DispatchQueue.main.async { [weak scrollView] in
@@ -56,6 +58,7 @@ struct ComposerTextEditor: NSViewRepresentable {
         // Only apply changes that did not originate from the text view itself
         // (dictation, prefill, draft restore, clear-after-publish). Writing a
         // stale render back over newer keystrokes would eat input.
+        let text = readText()
         let textChanged = text != context.coordinator.lastReportedText
         if textChanged {
             context.coordinator.lastReportedText = text
@@ -67,7 +70,7 @@ struct ComposerTextEditor: NSViewRepresentable {
             scrollView.window?.makeFirstResponder(textView)
         }
         if refocus || (textChanged && trackingSpeech) { applySelection(to: textView) }
-        textView.recenterIfNeeded()
+        if textChanged { textView.invalidateMeasurement() }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -94,7 +97,8 @@ struct ComposerTextEditor: NSViewRepresentable {
         view.isAutomaticDashSubstitutionEnabled = false
         view.isContinuousSpellCheckingEnabled = false
         view.isGrammarCheckingEnabled = false
-        view.font = .systemFont(ofSize: 17)
+        view.font = .systemFont(ofSize: 19)
+        view.insertionPointColor = NSColor(srgbRed: 0.53, green: 0.39, blue: 1, alpha: 1)
         view.textColor = .labelColor
         view.drawsBackground = false
         view.textContainerInset = .zero
@@ -178,6 +182,7 @@ final class ComposerTextView: NSTextView {
     }
 
     override func didChangeText() {
+        needsMeasurement = true
         super.didChangeText()
         onTextChange?(string)
         needsDisplay = true
@@ -188,13 +193,16 @@ final class ComposerTextView: NSTextView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        trackScrollViewWidth()
-        recenterIfNeeded()
+        // A blinking insertion point does not change glyph metrics.
+        if needsMeasurement || enclosingScrollView?.contentSize != measuredViewport {
+            trackScrollViewWidth()
+            recenterIfNeeded()
+        }
         super.draw(dirtyRect)
         guard string.isEmpty else { return }
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 17),
-            .foregroundColor: NSColor.tertiaryLabelColor,
+            .font: font ?? NSFont.systemFont(ofSize: 19),
+            .foregroundColor: NSColor.secondaryLabelColor,
         ]
         let origin = NSPoint(
             x: textContainerOrigin.x + (textContainer?.lineFragmentPadding ?? 0),
@@ -204,6 +212,7 @@ final class ComposerTextView: NSTextView {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
+        if frame.size != newSize { needsMeasurement = true }
         super.setFrameSize(newSize)
         trackScrollViewWidth()
         recenterIfNeeded()
@@ -213,6 +222,13 @@ final class ComposerTextView: NSTextView {
         if let scrollView = enclosingScrollView, frame.width != scrollView.contentSize.width {
             frame.size.width = scrollView.contentSize.width
         }
+    }
+
+    private var needsMeasurement = true
+    private var measuredViewport: NSSize = .zero
+    func invalidateMeasurement() {
+        needsMeasurement = true
+        needsDisplay = true
     }
 
     private var measuredHeight: CGFloat = -1
@@ -239,7 +255,9 @@ final class ComposerTextView: NSTextView {
               let layoutManager,
               let container = textContainer
         else { return }
-        let visible = scrollView.contentSize.height
+        measuredViewport = scrollView.contentSize
+        needsMeasurement = false
+        let visible = measuredViewport.height
         let content = layoutManager.usedRect(for: container).height
         requestFit(content)
         let inset = max(0, (visible - content - 2) / 2)

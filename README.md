@@ -41,6 +41,12 @@ Add **Take photo** or **Record video** to your Android home screen. Tap the widg
 
 You can [use your own Blossom server](android/README.md#choose-a-blossom-server). If it fails, retry there or choose the built-in server for that post. Your preference stays in place. [Adaptive quality](android/README.md#photos-and-video) balances detail and size. Switch to Original or Efficient for a single attachment.
 
+## On your Mac
+
+**Mac 1.3.0** brings Nostr Shot to the menu bar. Press **⌃⌥N** to open the composer, **⌘O** to attach images, and **⌘Return** to publish. The composer prepares its editor after launch and keeps your place when you reopen a draft. It uses Liquid Glass on macOS 26 and later, with a translucent fallback on earlier versions.
+
+[Build Nostr Shot for Mac](mac/README.md#build-and-verification) · [Upgrade from NostrBar](mac/README.md#upgrading-from-nostrbar) · [Keyboard shortcuts](mac/README.md)
+
 ## Before you publish
 
 - **Drafts stay on the device.** Closing the composer keeps the text. On Android, reattach media if the app restarts.
@@ -49,7 +55,7 @@ You can [use your own Blossom server](android/README.md#choose-a-blossom-server)
 
 ## Inside the project
 
-[Android](android/) uses Kotlin, Compose and RemoteViews. The [Mac app](mac/) uses Swift, AppKit and SwiftUI. The Mac project in this repository builds as **NostrBar**.
+[Android](android/) uses Kotlin, Compose and RemoteViews. The [Mac app](mac/) uses Swift, AppKit and SwiftUI. The Mac build produces **Nostr Shot.app**. The Swift package retains its original name, `NostrBar`.
 
 [Android architecture](android/ARCHITECTURE.md) · [Mac architecture](mac/ARCHITECTURE.md) · [Report a bug](https://github.com/mariusschober/NostrShot/issues/new)
 

@@ -5,6 +5,7 @@ import KeyboardShortcuts
 /// Short text sits vertically balanced (Spotlight-style); long text fills the
 /// surface and scrolls. During dictation the footer shows a recording cue.
 struct ComposerView: View {
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject var controller: ComposerController
     @ObservedObject private var services: AppServices
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -17,7 +18,8 @@ struct ComposerView: View {
     var body: some View {
         VStack(spacing: 0) {
             ComposerTextEditor(
-                text: $controller.text,
+                readText: { controller.text },
+                onEdit: controller.userTyped,
                 focusToken: controller.focusToken,
                 requestedSelection: controller.requestedSelection,
                 onReady: { [weak controller] in controller?.editor = $0 },
@@ -26,8 +28,8 @@ struct ComposerView: View {
                 trackingSpeech: controller.isListening
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 18)
+            .padding(.top, 6)
             .accessibilityLabel("New post")
             .accessibilityHint("Write a note to publish to Nostr")
 
@@ -46,36 +48,53 @@ struct ComposerView: View {
             }
             footer
         }
-        .background(
-            VisualEffectBackground()
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(.quaternary, lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ShotBackdrop())
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .strokeBorder(LinearGradient(colors: [.white.opacity(0.55), .white.opacity(0.09),
+                    .white.opacity(0.24)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
     }
 
-    @ViewBuilder
+    private func tool(_ symbol: String, _ label: String, _ help: String,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+                .frame(width: 32, height: 30).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(label)
+        .help(help)
+    }
+
+    private var tools: some View {
+        HStack(spacing: 1) {
+            tool("photo", "Attach images", "Attach images (⌘O)", action: controller.chooseImages)
+                .disabled(controller.images.count >= ComposerController.imageLimit || services.notes.unreadable)
+            tool(controller.isListening ? "stop.fill" : "mic", controller.isListening ? "Stop dictation" : "Dictate",
+                 controller.isListening ? "Stop dictation" : "Dictate on this Mac", action: controller.startDictation)
+                .foregroundStyle(controller.isListening ? Color.red : (scheme == .dark ? Color.white : ShotStyle.ink).opacity(0.82))
+                .disabled(services.notes.unreadable)
+            tool("gearshape", "Settings", "Open Nostr Shot settings") { services.openSettings?() }
+        }
+        .disabled(services.signing)
+        .padding(.horizontal, 5).padding(.vertical, 3)
+        .background(.primary.opacity(0.075), in: Capsule())
+        .shotGlass()
+    }
+
     private var footer: some View {
-        HStack(spacing: 8) {
-            Button { controller.chooseImages() } label: {
-                Image(systemName: "photo").frame(width: 20, height: 18)
-            }
-            .buttonStyle(.borderless)
-            .help("Attach images (⌘O)")
-            .accessibilityLabel("Attach images")
-            .disabled(services.signing || services.notes.unreadable ||
-                      controller.images.count >= ComposerController.imageLimit)
+        HStack(spacing: 13) {
+            tools
             if controller.preparing {
                 ProgressView().controlSize(.small)
                 Text("Preparing images…")
             } else if controller.isListening {
                 RecordingDot(reduceMotion: reduceMotion)
                 Text("Listening…")
-                Button("Stop") { controller.stopDictation() }
                 if let shortcut = KeyboardShortcuts.getShortcut(for: .startDictation) {
                     Text(shortcut.description).foregroundStyle(.secondary)
                 }
@@ -107,29 +126,68 @@ struct ComposerView: View {
                 Text("Review unsent images in the menu.")
             } else if services.unconfirmed.contains(where: { !services.sending.contains($0.id) }) {
                 Text("Check unconfirmed notes in the menu.")
+            } else {
+                Label(services.relays.count == 1 ? "Public · 1 relay" : "Public · \(services.relays.count) relays",
+                      systemImage: "globe")
+                    .foregroundStyle(.secondary)
+                    .help(services.account.label)
             }
-            Spacer(minLength: 4)
+            Spacer(minLength: 0)
             Button { controller.publish() } label: {
                 HStack(spacing: 6) {
-                    Text("Publish")
-                    Text("⌘↩").foregroundStyle(.secondary)
+                    if services.signing {
+                        ProgressView().controlSize(.small)
+                        Text("Signing…")
+                    } else {
+                        Text("Publish")
+                        ShotGlyph().fill().frame(width: 16, height: 16)
+                        Text("⌘↩").opacity(0.84).font(.system(size: 12, weight: .medium))
+                    }
                 }
+                .font(.system(size: 14, weight: .semibold))
+                .frame(minWidth: 108, minHeight: 28)
             }
+            .buttonStyle(ShotPublishButton())
             .fixedSize()
-            .buttonStyle(.borderless)
             .accessibilityLabel("Publish note")
             .help("Publish to the configured relays (⌘Return)")
             .disabled(services.signing || services.replacingKey || services.relays.isEmpty ||
                       services.account.publicKey == nil || services.notes.unreadable ||
                       controller.preparing ||
                       (!controller.images.isEmpty && services.blossomServer == nil) ||
-                      (controller.images.isEmpty && controller.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                      (controller.images.isEmpty && !controller.hasBody))
         }
         .lineLimit(2)
         .font(.callout)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 14)
+        .padding(.top, 5)
+        .padding(.bottom, 12)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: controller.isListening)
+    }
+}
+
+private struct ShotPublishButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(enabled ? Color.white : Color.primary.opacity(0.6))
+            .padding(.horizontal, 14)
+            .frame(height: 37)
+            .background {
+                if enabled {
+                    Capsule().fill(LinearGradient(colors: [Color(red: 0.52, green: 0.39, blue: 1),
+                        ShotStyle.violet, Color(red: 0.27, green: 0.19, blue: 0.84)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                } else {
+                    Capsule().fill(ShotStyle.lilac.opacity(0.19))
+                }
+            }
+            .overlay(Capsule().strokeBorder(.white.opacity(enabled ? 0.33 : 0.15)))
+            .contentShape(Capsule())
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.84 : 1)
     }
 }
 

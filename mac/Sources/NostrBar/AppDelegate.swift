@@ -3,7 +3,7 @@ import KeyboardShortcuts
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let smoke = CommandLine.arguments.contains("--smoke-settings")
+    private let smoke = NostrBarApp.smoke
     lazy var services: AppServices = {
         guard smoke else { return AppServices() }
         return AppServices(preferences: Preferences(defaults: UserDefaults(suiteName: "NostrBar.Smoke")!), file: nil)
@@ -16,8 +16,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         EditingMenu.install()
+        DispatchQueue.main.async { [weak self] in self?.composer.prepareEditor() }
         // Exercise the packaged UI without loading an identity or connecting to relays.
         if smoke {
+            if NostrBarApp.isolatedCheck {
+                let output = Bundle.main.bundleURL.deletingLastPathComponent()
+                setenv("NOSTRBAR_SMOKE_OUTPUT", output.path, 1)
+                freopen(output.appendingPathComponent("check.log").path, "w", stdout)
+                setbuf(stdout, nil)
+            }
             Task { await checkSettings() }
             return
         }
@@ -93,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return view.subviews.reduce(0) { $0 + recorderCount($1) }
         }
         // A test instance must never read the owner's Keychain or publish.
-        services.account = .loading
+        services.account = .missing
         settingsWindow.window.ignoresMouseEvents = true
         let menu = NSMenu()
         menuBar.menuWillOpen(menu)
@@ -110,6 +117,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.close()
         }
 
+        guard !composer.isVisible, composer.editor != nil, composer.editor?.window?.isKeyWindow == false
+            else { print("Hidden editor preparation failed"); exit(EXIT_FAILURE) }
+        print("Passed: Prepared editor without showing or activating the panel")
         // Use the ordinary empty editor without enabling a production identity.
         services.account = .ready(npub: "sample", hex: "")
         var times = [Double]()
@@ -132,6 +142,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             composer.hide()
         }
+        newPostRequested()
+        guard let editor = composer.editor else { exit(EXIT_FAILURE) }
+        try? await Task.sleep(for: .milliseconds(50))
+        editor.selectAll(nil)
+        var latencies = [Double]()
+        for _ in 0..<64 {
+            let start = ProcessInfo.processInfo.systemUptime
+            editor.insertText("a", replacementRange: editor.selectedRange())
+            editor.window?.contentView?.layoutSubtreeIfNeeded()
+            latencies.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        guard composer.text == String(repeating: "a", count: 64) else { exit(EXIT_FAILURE) }
+        latencies.sort()
+        print("Insertion + synchronous layout ms, median and p95", latencies[32], latencies[60])
+        composer.hide()
         print("Action to editable (ms), first then warm: \(times)")
         print("Settings opened twice with three shortcut recorders")
         NSApp.terminate(nil)
@@ -147,6 +173,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.sendEvent(event)
         }
         let sample = "First thought 🧭\nSecond thought"
+        composer.text = "Good ideas often start as a question."
+        try? await Task.sleep(for: .milliseconds(100))
+        if let content = editor.window?.contentView {
+            snapshot(content, name: "Writing")
+            editor.window?.appearance = NSAppearance(named: .aqua)
+            try? await Task.sleep(for: .milliseconds(140))
+            snapshot(content, name: "Light")
+            editor.window?.appearance = nil
+        }
         // Start from a saved draft. Two insertText calls in a synthetic event
         // loop can otherwise share one undo group with the test setup.
         composer.text = sample

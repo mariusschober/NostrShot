@@ -1,5 +1,5 @@
 // Generates build/AppIcon.icns from a programmatically drawn icon.
-// Run via: swift scripts/make_icon.swift <output-dir>
+// The packaging script prepends ShotMark.swift so the menu and app share one vector.
 import AppKit
 
 let outputDir = CommandLine.arguments.count > 1
@@ -25,32 +25,51 @@ func renderIcon(size: Int) -> NSBitmapImageRep {
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
     let s = CGFloat(size)
 
-    // Squircle-ish rounded background with a subtle vertical gradient.
-    let inset = s * 0.09
-    let rect = NSRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
+    let rect = NSRect(x: s * 0.095, y: s * 0.095, width: s * 0.81, height: s * 0.81)
     let radius = rect.width * 0.225
-    let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-    path.addClip()
+    let shape = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+    let cg = NSGraphicsContext.current!.cgContext
+    cg.saveGState()
+    cg.setShadow(offset: CGSize(width: 0, height: -s * 0.019), blur: s * 0.033,
+                 color: NSColor.black.withAlphaComponent(0.27).cgColor)
+    NSColor.black.setFill()
+    shape.fill()
+    cg.restoreGState()
+    shape.addClip()
 
-    let gradient = NSGradient(
-        starting: NSColor(calibratedWhite: 0.30, alpha: 1),
-        ending: NSColor(calibratedWhite: 0.13, alpha: 1)
-    )!
-    gradient.draw(in: path, angle: -90)
-
-    // Speech bubble glyph.
-    let symbol = NSImage(systemSymbolName: "text.bubble.fill", accessibilityDescription: nil)!
-    let config = NSImage.SymbolConfiguration(pointSize: s * 0.52, weight: .medium)
-    let configured = symbol.withSymbolConfiguration(config)!
-    let glyphSize = configured.size
-    let drawRect = NSRect(
-        x: (s - glyphSize.width) / 2,
-        y: (s - glyphSize.height) / 2,
-        width: glyphSize.width,
-        height: glyphSize.height
-    )
-    NSColor.white.withAlphaComponent(0.96).set()
-    configured.draw(in: drawRect)
+    func violet(_ rgb: Int) -> NSColor {
+        NSColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                blue: CGFloat(rgb & 255) / 255, alpha: 1)
+    }
+    let gradient = NSGradient(colors: [0xAFABFF, 0x7954FF, 0x5237E5, 0x241795].map(violet))!
+    gradient.draw(in: shape, angle: -58)
+    func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+        NSPoint(x: rect.minX + x * rect.width, y: rect.maxY - y * rect.height)
+    }
+    let sheen = NSBezierPath()
+    sheen.move(to: point(0, 0.64))
+    sheen.curve(to: point(1, 0.08), controlPoint1: point(0.32, 0.26), controlPoint2: point(0.67, 0.32))
+    sheen.line(to: point(1, 0))
+    sheen.line(to: point(0, 0))
+    sheen.close()
+    NSGradient(starting: .white.withAlphaComponent(0.39), ending: .white.withAlphaComponent(0.03))!
+        .draw(in: sheen, angle: -60)
+    let reflection = NSBezierPath()
+    reflection.move(to: point(0.12, 1))
+    reflection.curve(to: point(1, 0.47), controlPoint1: point(0.54, 0.91), controlPoint2: point(0.79, 0.84))
+    reflection.line(to: point(1, 1))
+    reflection.close()
+    violet(0x54BAFF).withAlphaComponent(0.19).setFill()
+    reflection.fill()
+    shape.lineWidth = s * 0.008
+    NSColor.white.withAlphaComponent(0.35).setStroke()
+    shape.stroke()
+    let margin = rect.width * (size <= 32 ? 0.135 : 0.166)
+    cg.addPath(ShotMark.outline(in: rect.insetBy(dx: margin, dy: margin), flipped: false))
+    cg.setShadow(offset: CGSize(width: 0, height: -s * 0.009), blur: s * 0.017,
+                 color: violet(0x312498).withAlphaComponent(0.34).cgColor)
+    cg.setFillColor(NSColor.white.cgColor)
+    cg.fillPath()
 
     NSGraphicsContext.restoreGraphicsState()
     return rep
@@ -80,3 +99,19 @@ for entry in entries {
     try data.write(to: URL(fileURLWithPath: "\(outputDir)/\(entry.name)"))
 }
 print("iconset written to \(outputDir)")
+
+// Modern ICNS entries store PNGs. Keep both standard and Retina representations,
+// including the sizes that share a pixel count but have different point sizes.
+if CommandLine.arguments.count > 2 {
+    func chunk(_ kind: String, _ bytes: Data) -> Data {
+        var length = UInt32(bytes.count + 8).bigEndian
+        return Data(kind.utf8) + withUnsafeBytes(of: &length) { Data($0) } + bytes
+    }
+    let kinds = ["icp4", "ic11", "icp5", "ic12", "ic07", "ic13", "ic08", "ic14", "ic09", "ic10"]
+    var body = Data()
+    for (kind, entry) in zip(kinds, entries) {
+        let data = try Data(contentsOf: URL(fileURLWithPath: outputDir).appendingPathComponent(entry.name))
+        body.append(chunk(kind, data))
+    }
+    try chunk("icns", body).write(to: URL(fileURLWithPath: CommandLine.arguments[2]), options: .atomic)
+}
