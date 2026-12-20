@@ -54,3 +54,9 @@ You can [use your own Blossom server](android/README.md#choose-a-blossom-server)
 [Android architecture](android/ARCHITECTURE.md) · [Mac architecture](mac/ARCHITECTURE.md) · [Report a bug](https://github.com/mariusschober/NostrShot/issues/new)
 
 For bug reports, include the app version, device, OS and steps to reproduce. Leave out private keys, drafts and private server addresses.
+
+## License
+
+Nostr Shot’s Android and macOS apps, documentation, and original assets are available under the [MIT License](LICENSE). Copyright © 2026 Marius Schober.
+
+Third-party components, including the Gradle Wrapper, retain their own licenses.
