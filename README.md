@@ -1,68 +1,74 @@
 <p align="center">
-  <img src="docs/android/cover.png" width="100%" alt="Nostr Shot — Catch a thought. Post it. The Android composer in dark and light mode.">
+  <img src="docs/mac/icon.png" width="96" alt="">
+</p>
+
+<h1 align="center">Nostr Shot</h1>
+
+<p align="center">
+  <strong>Post to Nostr from your Mac’s menu bar or your Android home screen.</strong><br>
+  Write a note, add a photo and publish without opening a feed.
 </p>
 
 <p align="center">
-  <strong>Write a public Nostr note without opening a feed.</strong><br>
-  Start on your Android home screen or from your Mac’s menu bar.
+  <a href="mac/README.md#install-from-source"><strong>Mac · Build from source</strong></a> &nbsp; · &nbsp;
+  <a href="https://zapstore.dev/apps/com.nostrpost.app"><strong>Android · Zapstore</strong></a> &nbsp; · &nbsp;
+  <a href="https://github.com/mariusschober/NostrShot/releases/download/v1.4.2/Nostr-Shot-1.4.2.apk">Download APK</a>
 </p>
 
 <p align="center">
-  <a href="https://zapstore.dev/apps/com.nostrpost.app"><strong>Get it on Zapstore</strong></a> &nbsp; · &nbsp;
-  <a href="android/README.md"><strong>Android guide</strong></a> &nbsp; · &nbsp;
-  <a href="mac/README.md"><strong>Mac guide</strong></a> &nbsp; · &nbsp;
-  <a href="android/CHANGELOG.md">What’s new</a> &nbsp; · &nbsp;
-  <a href="android/SECURITY.md">Android privacy</a>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/mac/composer-dark.png">
+    <img src="docs/mac/composer-light.png" width="560" alt="The Mac composer with a draft, image and dictation controls, four public relays and the Publish shortcut.">
+  </picture>
 </p>
 
-## Get started
-
-| | Android 9+ | macOS 14+ |
+| | Mac · 1.3.1 | Android · 1.4.2 |
 | --- | --- | --- |
-| **Open** | Tap the widget or Quick Settings tile | Press **⌃⌥N** from any app |
-| **Capture** | Type, share text, take a photo or record a video | Type, dictate, capture a selection or paste up to eight images |
-| **Sign** | Use an external signer such as Amber or a local key | Use a local key stored in Keychain |
-| **Publish** | Tap **Publish** | Press **⌘Return** |
-| **Build** | [Android build instructions](android/README.md#build-and-test) | [Mac build instructions](mac/README.md#build-and-verification) |
+| **Get started** | [Build with Xcode 26+](mac/README.md#install-from-source) · Runs on macOS 14+ | [Zapstore](https://zapstore.dev/apps/com.nostrpost.app) or [GitHub Releases](https://github.com/mariusschober/NostrShot/releases/tag/v1.4.2) · Android 9+ |
+| **Open** | Press **⌃⌥N** in any app | Tap a widget or the Quick Settings tile |
+| **Attach** | Paste, drop or choose up to eight images | Take or choose one photo or video |
+| **Sign notes** | Local key in macOS Keychain | External signer such as Amber or a local key |
+| **Publish** | Press **⌘Return** | Tap **Publish** |
 
-**New to Nostr?** Your keys identify you. A signer approves posts for that identity. Relays distribute your notes, and a Blossom server hosts the files you attach. You can choose your own relays and media server. Keep an independent backup of your private key.
+## Mac
 
-## From camera to note
+Select a quote in your browser and press **⌃⌥⇧N** to bring it into a draft. Add your thoughts, paste a screenshot with **⌘V**, then press **⌘Return** to publish. For on-device dictation, **⌃⌥D** starts and stops recording. **Esc** keeps your draft for later.
 
-Add **Take photo** or **Record video** to your Android home screen. Tap the widget, capture the moment, then review the file and its destination. Write a caption if you want one. Only you start publication.
+Nostr Shot lives in the menu bar. Click the paper plane to write, or right-click it to check delivery and manage relays. The composer uses Liquid Glass on macOS 26 and a translucent design on earlier systems.
+
+**Available as source code.** There’s no prebuilt Mac download yet. The [Mac installation guide](mac/README.md#install-from-source) takes you from a fresh checkout to the menu bar.
+
+[Keyboard shortcuts](mac/README.md) · [Upgrade from NostrBar](mac/README.md#upgrading-from-nostrbar) · [Image hosting](mac/README.md#image-posts) · [Recover a post](mac/README.md#delivery-and-recovery)
+
+## Android
+
+Put **Take photo** or **Record video** on your home screen. Tap the widget, capture the moment and review the file size and destination. Add a caption if you want one, then tap **Publish**.
 
 <p align="center">
-  <img src="docs/android/setup.jpg" alt="Choose Amber or a local identity" width="30%">&nbsp;
-  <img src="docs/android/photo.jpg" alt="Review a photo, its size and its public destination before publishing" width="30%">&nbsp;
-  <img src="docs/android/server.jpg" alt="Select a default quality and a custom Blossom server in Settings" width="30%">
+  <img src="docs/android/text.jpg" alt="Write a text note in light mode" width="30%">&nbsp;
+  <img src="docs/android/photo.jpg" alt="Review a photo, its size and its public destination" width="30%">&nbsp;
+  <img src="docs/android/server.jpg" alt="Set media quality and a custom Blossom server" width="30%">
 </p>
 
-**Android 1.4.2** fixes photo uploads when the default server optimizes the image and returns a link on `blossom.band`. [See the release notes](android/CHANGELOG.md).
+**Adaptive** balances detail and upload size. Choose **Original** or **Efficient** for a single attachment without changing your default. If your own media server fails, you can retry there or choose the built-in server for that post.
 
-You can [use your own Blossom server](android/README.md#choose-a-blossom-server). If it fails, retry there or choose the built-in server for that post. Your preference stays in place. [Adaptive quality](android/README.md#photos-and-video) balances detail and size. Switch to Original or Efficient for a single attachment.
-
-## On your Mac
-
-**Mac 1.3.1** supports images optimized by the default Blossom server. Click the plane in the menu bar or press **⌃⌥N** to open the composer, **⌘O** to attach images, and **⌘Return** to publish. The composer prepares its editor after launch and keeps your place when you reopen a draft. It uses Liquid Glass on macOS 26 and later, with a translucent fallback on earlier versions.
-
-[Build Nostr Shot for Mac](mac/README.md#build-and-verification) · [Upgrade from NostrBar](mac/README.md#upgrading-from-nostrbar) · [Keyboard shortcuts](mac/README.md)
+[Android setup](android/README.md#first-post) · [Photos and video](android/README.md#photos-and-video) · [Choose a server](android/README.md#choose-a-blossom-server) · [Release notes](android/CHANGELOG.md)
 
 ## Before you publish
 
-- **Drafts stay on the device.** Closing the composer keeps the text. On Android, reattach media if the app restarts.
-- **Files can become public before the note does.** Shot prepares media locally and removes location metadata. Faces, landmarks and voices can still identify people. An upload can survive a cancelled signature or failed relay delivery.
-- **One relay can confirm delivery.** Acceptance by a relay doesn’t guarantee that every reader has seen the note. After a timeout, check your profile before starting a new post.
+- **Keep a backup of your private key.** Your key controls your Nostr identity. A signer uses it to authorize your posts. Never put it in a bug report.
+- **Drafts stay on your device.** Closing the composer saves the text. On Android, reattach media if the app restarts.
+- **Files can become public before the note does.** Both apps prepare media locally and strip GPS metadata. Faces, landmarks and voices can still identify people. Your Blossom server may keep an upload even if signing or delivery fails.
+- **Relays distribute your notes.** You choose which relays receive them. One relay’s acceptance confirms delivery there. After a timeout, check your profile before posting again.
 
-## Inside the project
+## Development
 
-[Android](android/) uses Kotlin, Compose and RemoteViews. The [Mac app](mac/) uses Swift, AppKit and SwiftUI. The Mac build produces **Nostr Shot.app**. The Swift package retains its original name, `NostrBar`.
+[Mac](mac/) uses Swift, AppKit and SwiftUI. The app builds as **Nostr Shot.app** and retains the original Swift package name, `NostrBar`. [Android](android/) uses Kotlin, Compose and RemoteViews.
 
-[Android architecture](android/ARCHITECTURE.md) · [Mac architecture](mac/ARCHITECTURE.md) · [Report a bug](https://github.com/mariusschober/NostrShot/issues/new)
+[Mac build and tests](mac/README.md#build-and-verification) · [Mac architecture](mac/ARCHITECTURE.md) · [Android build and tests](android/README.md#build-and-test) · [Android architecture](android/ARCHITECTURE.md) · [Android security](android/SECURITY.md)
 
-For bug reports, include the app version, device, OS and steps to reproduce. Leave out private keys, drafts and private server addresses.
+[Report a bug](https://github.com/mariusschober/NostrShot/issues/new) with the app version, device, OS and steps to reproduce. Leave out drafts and private server addresses.
 
 ## License
 
-Nostr Shot’s Android and macOS apps, documentation, and original assets are available under the [MIT License](LICENSE). Copyright © 2026 Marius Schober.
-
-Third-party components, including the Gradle Wrapper, retain their own licenses.
+The Android and Mac apps, documentation and original assets are available under the [MIT License](LICENSE). Copyright © 2026 Marius Schober. Third-party components, including the Gradle Wrapper, retain their own licenses.

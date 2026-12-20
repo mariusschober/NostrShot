@@ -1,5 +1,7 @@
 # Nostr Shot for Mac
 
+[**Install from source**](#install-from-source) · [First use](#first-use) · [Upgrading](#upgrading-from-nostrbar) · [Project home](../README.md)
+
 **Version 1.3.1** fixes photo uploads when the default Blossom server optimizes the image. It includes the redesigned menu bar icon and composer from 1.3.0. Liquid Glass controls are available on macOS 26 and later.
 
 Press **⌃⌥N**, type a note and press **⌘Return** to publish. Click the menu-bar plane for the composer or right-click it for settings, delivery status and recovery. No feed or Dock window.
@@ -13,6 +15,23 @@ Press **⌃⌥N**, type a note and press **⌘Return** to publish. Click the men
 | ⌘V | Paste a screenshot, image, Finder selection or text |
 | ⌘Return | Sign and publish to the configured relays |
 | Esc | Stop dictation and keep the draft |
+
+## Install from source
+
+Nostr Shot runs on **macOS 14 or later**. The Mac app is currently available as source code. The APK on GitHub Releases is for Android.
+
+Install [Xcode 26 or later](https://developer.apple.com/xcode/), open it once to finish setup, then run these commands in Terminal. If you already have the repository, start in its `mac` folder and run only the last two commands.
+
+```sh
+git clone https://github.com/mariusschober/NostrShot.git
+cd NostrShot/mac
+./scripts/build_app.sh
+open build
+```
+
+Quit any running copy of NostrBar or Nostr Shot. In the Finder window that opens, drag **Nostr Shot.app** to **Applications** and open it there. Look for the paper plane in the menu bar. Right-click it to open **Settings**, [set up your Nostr identity](#first-use), then press **Control–Option–N** to write.
+
+The script builds for the architecture of your Mac and signs the app locally. You can build and run it without an Apple Developer Program membership.
 
 ## Editing a capture
 
@@ -65,6 +84,15 @@ Unit tests use simulated relay transports, speech fixtures and disposable Keycha
 
 The image smoke check uses an isolated clipboard and generated pixels. For a metadata-only [BUD-06](https://github.com/hzrd149/blossom/blob/master/buds/06.md) probe against the public default, run `NOSTRBAR_PREFLIGHT=1 swift test -c release --filter BlossomPreflightTests`. This sends a signed HEAD request with a disposable identity and a random digest. A successful preflight cannot establish that a real upload will succeed.
 
-The build embeds pinned shortcut resources, the Git revision, source digest and toolchain. Keep the matching dSYM from `build/symbols/<UUID>/`. Local signing defaults to ad hoc. Set `NOSTRBAR_SIGN_IDENTITY` to an authorized signing certificate for consistent identity across builds. The DMG script packages the app. Broad distribution requires separate signing and notarization.
+The build embeds pinned shortcut resources, the Git revision, source digest and toolchain. Keep the matching dSYM from `build/symbols/<UUID>/`. Local signing defaults to ad hoc. Set `NOSTRBAR_SIGN_IDENTITY` to an authorized signing certificate for consistent identity across builds.
 
 See [the review](RED_TEAM.md) for the original failure analysis and [architecture](ARCHITECTURE.md) for the current design.
+
+## Distributing a Mac download
+
+For maintainers, `./scripts/make_dmg.sh` builds a local disk image. It rebuilds the app, so any manual signature on a previous build is replaced. Setting `NOSTRBAR_SIGN_IDENTITY` alone does not prepare a public release.
+
+1. Use a [Developer ID Application certificate](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) with its private key in Keychain. Verify the identity with `security find-identity -v -p codesigning`. This certificate is separate from the key used to sign Nostr notes.
+2. Build and test the release on each advertised architecture. Sign the app with Hardened Runtime, a secure timestamp and the [Audio Input entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.device.audio-input) for dictation. Verify the app with `codesign --verify --deep --strict` before packaging it.
+3. Package that exact signed app with an Applications shortcut in a read-only DMG. Sign the DMG with Developer ID Application and a secure timestamp. Submit it to [Apple for notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) using `xcrun notarytool` and a local Keychain profile. Keep credentials out of the repository.
+4. After Apple accepts it, staple and validate the ticket with `xcrun stapler`. Test a downloaded copy on a clean Mac with Gatekeeper enabled, including first launch, dictation and Keychain access. Publish the verified DMG and its SHA-256 checksum on GitHub Releases and update the project’s download link.
