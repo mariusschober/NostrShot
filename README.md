@@ -8,6 +8,7 @@
 </p>
 
 <p align="center">
+  <a href="https://zapstore.dev/apps/com.nostrpost.app"><strong>Get it on Zapstore</strong></a> &nbsp; · &nbsp;
   <a href="android/README.md"><strong>Android guide</strong></a> &nbsp; · &nbsp;
   <a href="mac/README.md"><strong>Mac guide</strong></a> &nbsp; · &nbsp;
   <a href="android/CHANGELOG.md">What’s new</a> &nbsp; · &nbsp;

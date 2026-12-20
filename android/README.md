@@ -1,6 +1,6 @@
 # Nostr Shot for Android
 
-[Project home](../README.md) · [Release notes](CHANGELOG.md) · [Privacy and security](SECURITY.md) · [Build and test](#build-and-test)
+[**Install from Zapstore**](https://zapstore.dev/apps/com.nostrpost.app) · [Project home](../README.md) · [Release notes](CHANGELOG.md) · [Privacy and security](SECURITY.md) · [Build and test](#build-and-test)
 
 Nostr Shot opens into a public note. Write a few words, add one photo or video if you like, and tap **Publish**. A relay acknowledgement confirms delivery. There’s no feed, profile setup or background posting queue.
 
