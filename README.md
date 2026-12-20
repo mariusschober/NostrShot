@@ -37,7 +37,9 @@ Add **Take photo** or **Record video** to your Android home screen. Tap the widg
   <img src="docs/android/server.jpg" alt="Select a default quality and a custom Blossom server in Settings" width="30%">
 </p>
 
-**Android 1.4.1** lets you [use your own Blossom server](android/README.md#choose-a-blossom-server). If it fails, retry there or choose the built-in server for that post. Your preference stays in place. [Adaptive quality](android/README.md#photos-and-video) balances detail and size. Switch to Original or Efficient for a single attachment.
+**Android 1.4.2** fixes photo uploads when the default server optimizes the image and returns a link on `blossom.band`. [See the release notes](android/CHANGELOG.md).
+
+You can [use your own Blossom server](android/README.md#choose-a-blossom-server). If it fails, retry there or choose the built-in server for that post. Your preference stays in place. [Adaptive quality](android/README.md#photos-and-video) balances detail and size. Switch to Original or Efficient for a single attachment.
 
 ## Before you publish
 

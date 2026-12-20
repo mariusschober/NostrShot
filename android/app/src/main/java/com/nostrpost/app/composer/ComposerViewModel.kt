@@ -79,7 +79,7 @@ class ComposerViewModel(
     private val prefs: Preferences,
     private val signerRepo: SignerRepository,
     private val relayPublisher: RelayPublisher,
-    private val upload: suspend (BlossomServer, Attachment, SignedEvent, (Int) -> Unit) -> String = Blossom::upload
+    private val upload: suspend (BlossomServer, Attachment, SignedEvent, (Int) -> Unit) -> UploadedBlob = Blossom::upload
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(ComposerState())
@@ -196,7 +196,7 @@ class ComposerViewModel(
     }
 
     private var preparation: Job? = null
-    private var uploaded: String? = null
+    private var uploaded: UploadedBlob? = null
     private var mediaAuthor: String? = null
     private var uploadPreference: BlossomServer? = null
 
@@ -332,11 +332,12 @@ class ComposerViewModel(
     private suspend fun signNote() {
         val item = state.value.media
         val caption = state.value.content.trim()
-        val url = uploaded
-        val content = if (item == null) caption else listOf(caption, requireNotNull(url))
+        val blob = if (item == null) null else requireNotNull(uploaded)
+        val content = if (blob == null) caption else listOf(caption, blob.url)
             .filter { it.isNotBlank() }.joinToString("\n\n")
-        val tags = if (item == null) emptyList() else listOf(listOf(
-            "imeta", "url $url", "m ${item.mime}", "x ${item.hash}", "size ${item.size}", "dim ${item.dimensions}"
+        val tags = if (item == null || blob == null) emptyList() else listOf(listOfNotNull(
+            "imeta", "url ${blob.url}", "m ${item.mime}", "x ${blob.hash}", "size ${blob.size}",
+            blob.dimensions?.let { "dim $it" }
         ))
         val cached = retryEvent
         if (cached != null && cached.content == content && cached.tags == tags &&
@@ -412,9 +413,8 @@ class ComposerViewModel(
                         }
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
-                        fail("Upload to ${server.base.host} could not be verified. The file may already be public.",
-                            failedServer = uploadPreference)
+                    } catch (error: Exception) {
+                        fail(uploadErrorMessage(server.base.host, error), failedServer = uploadPreference)
                         return
                     }
                     releaseSource()

@@ -2,6 +2,8 @@ package com.nostrpost.app.media
 
 import android.util.Base64
 import com.nostrpost.app.nostr.SignedEvent
+import com.nostrpost.app.nostr.Bech32
+import java.io.IOException
 import kotlinx.coroutines.*
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -13,12 +15,16 @@ import okio.buffer
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
+data class UploadedBlob(val url: String, val hash: String, val size: Long, val dimensions: String?)
+
+internal class UploadRejected(val status: Int) : IOException()
+
 internal object Blossom {
     const val KIND = 24242
     private val client by lazy {
         OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(false).callTimeout(5, TimeUnit.MINUTES)
-            .writeTimeout(30, TimeUnit.SECONDS).build()
+            .writeTimeout(30, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).build()
     }
 
     fun authorization(server: BlossomServer, hash: String, now: Long) = listOf(
@@ -26,20 +32,55 @@ internal object Blossom {
         listOf("server",server.base.host)
     )
 
-    fun publicUrl(value: String, hash: String, server: BlossomServer = BlossomServer.DEFAULT): String {
+    fun publicUrl(
+        value: String, hash: String, server: BlossomServer = BlossomServer.DEFAULT, author: String? = null
+    ): String {
         val url = value.toHttpUrl()
         require(url.isHttps && url.username.isEmpty() && url.password.isEmpty())
         require(url.query == null && url.fragment == null && value == url.toString())
-        require(server.accepts(url))
+        // The built-in host serves each account under its own domain. Never trust
+        // arbitrary blossom.band subdomains, or send an upload token to this CDN.
+        require(server.accepts(url) || (server == BlossomServer.DEFAULT && author != null &&
+            url.port == 443 && url.host == "${Bech32.toNpub(author)}.blossom.band"))
         require(hash.matches(Regex("[0-9a-f]{64}")))
         require(url.encodedPath.matches(Regex("/([a-zA-Z0-9._~-]+/)*$hash(\\.(jpg|jpeg|mp4))?")))
         return value
     }
 
-    suspend fun upload(server: BlossomServer, media: Attachment, auth: SignedEvent, progress: (Int) -> Unit): String =
+    internal fun receipt(
+        server: BlossomServer, author: String, media: Attachment, json: JSONObject
+    ): UploadedBlob {
+        val hash = json.getString("sha256")
+        val size = json.get("size").toString().toLong()
+        val url = publicUrl(json.getString("url"), hash, server, author)
+        if (hash == media.hash) {
+            require(size == media.size)
+            return UploadedBlob(url, hash, size, media.dimensions)
+        }
+        // nostr.build can optimize a JPEG or video even on /upload. Its NIP-94
+        // ox tag links the bytes we authorized to the public representation.
+        require(server == BlossomServer.DEFAULT && size in 1..LIMIT)
+        val tags = json.getJSONArray("nip94")
+        val fields = mutableMapOf<String, String>()
+        for (i in 0 until tags.length()) {
+            val tag = tags.getJSONArray(i)
+            val key = tag.getString(0)
+            when (key) {
+                "ox", "x", "m", "url", "size", "dim" ->
+                    require(fields.put(key, tag.getString(1)) == null)
+            }
+        }
+        require(fields["ox"] == media.hash && fields["x"] == hash)
+        require(fields["url"] == url && fields["size"] == size.toString())
+        require(json.getString("type") == media.mime && fields["m"] == media.mime)
+        val dimensions = fields["dim"]?.also { require(it.matches(Regex("[1-9][0-9]{0,5}x[1-9][0-9]{0,5}"))) }
+        return UploadedBlob(url, hash, size, dimensions)
+    }
+
+    suspend fun upload(server: BlossomServer, media: Attachment, auth: SignedEvent, progress: (Int) -> Unit): UploadedBlob =
         send(server, media, auth, progress, client)
 
-    internal suspend fun send(server: BlossomServer, media: Attachment, auth: SignedEvent, progress: (Int) -> Unit, transport: OkHttpClient): String =
+    internal suspend fun send(server: BlossomServer, media: Attachment, auth: SignedEvent, progress: (Int) -> Unit, transport: OkHttpClient): UploadedBlob =
         withContext(Dispatchers.IO) {
             require(auth.kind == KIND && media.file.length() == media.size)
             require(auth.tags.filter { it.firstOrNull() == "server" } == listOf(listOf("server", server.base.host)))
@@ -70,12 +111,10 @@ internal object Blossom {
             val request = Request.Builder().url(server.uploadUrl).put(body)
                 .header("Authorization","Nostr $token").header("X-SHA-256",media.hash).build()
             transport.newCall(request).execute().use { response ->
-                check(response.isSuccessful)
+                if (!response.isSuccessful) throw UploadRejected(response.code)
                 val src = requireNotNull(response.body).source()
                 require(!src.request(65537))
-                val json = JSONObject(src.readUtf8())
-                require(json.getString("sha256") == media.hash && json.getLong("size") == media.size)
-                publicUrl(json.getString("url"), media.hash, server)
+                receipt(server, auth.pubkey, media, JSONObject(src.readUtf8()))
             }
         }
 }

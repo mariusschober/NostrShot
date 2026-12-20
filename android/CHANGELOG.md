@@ -1,5 +1,13 @@
 # Nostr Shot for Android
 
+## [1.4.2] - 2026-12-20
+
+### Fixed
+
+- Photos optimized by blossom.nostr.build can now be posted using your account’s blossom.band link. Shot checks that the server links the optimized copy to the file you uploaded.
+- Notes use the public file’s hash, size and dimensions. Retrying after a relay failure reuses the upload.
+- Upload errors now distinguish a refused upload, a connection problem and a response that Shot could not verify.
+
 ## [1.4.1] - 2026-12-20
 
 ### Added

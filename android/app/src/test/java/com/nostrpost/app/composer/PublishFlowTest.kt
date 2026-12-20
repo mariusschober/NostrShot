@@ -70,10 +70,28 @@ class PublishFlowTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun backupRequiresExplicitTapAndKeepsCustomDefault() = exercise(true, true, true)
 
-    private fun exercise(media: Boolean, custom: Boolean = false, backup: Boolean = false) {
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun optimizedPhotoUsesPublicMetadataAndRetriesWithoutReupload() = exercise(true, optimized = true)
+
+    @Test fun uploadErrorsDistinguishServerAndNetworkFailuresWithoutLeakingDetails() {
+        val host = "files.example"
+        for (code in listOf(401, 413, 429, 503)) {
+            assertTrue(uploadErrorMessage(host, com.nostrpost.app.media.UploadRejected(code)).contains("HTTP $code"))
+        }
+        assertTrue(uploadErrorMessage(host, java.net.SocketTimeoutException()).contains("timed out"))
+        assertFalse(uploadErrorMessage(host, java.io.IOException("secret")).contains("secret"))
+        assertTrue(uploadErrorMessage(host, IllegalArgumentException()).contains("verify"))
+    }
+
+    private fun exercise(media: Boolean, custom: Boolean = false, backup: Boolean = false, optimized: Boolean = false) {
         val chosen = if (custom) requireNotNull(BlossomServer.parse("files.example:8443/nostr", "static.example"))
             else BlossomServer.DEFAULT
-        val publicBase = if (custom && !backup) "https://static.example" else "https://image.nostr.build"
+        val storedHash = "ab".repeat(32)
+        val publicBase = when {
+            optimized -> "https://${Bech32.toNpub(NostrCrypto.pubkeyFromPrivBytes(ByteArray(32) { 1 }))}.blossom.band"
+            custom && !backup -> "https://static.example"
+            else -> "https://image.nostr.build"
+        }
         val expectedUploads = if (custom) 2 else if (media) 1 else 0
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = Preferences(context)
@@ -130,9 +148,14 @@ class PublishFlowTest {
                 assertEquals(item.hash, buffer.sha256().hex())
                 assertFalse(buffer.readByteArray().toString(Charsets.ISO_8859_1).contains("TEST_CAMERA_123"))
                 if (custom && calls == 1) throw java.io.IOException("offline")
-                val json = """{"sha256":"${item.hash}","size":${item.size},"url":"$publicBase/${item.hash}.jpg"}"""
+                val url = "$publicBase/$storedHash.jpg"
+                val json = if (optimized) """
+                    {"url":"$url","type":"image/jpeg","sha256":"$storedHash","size":321,
+                     "nip94":[["ox","${item.hash}"],["x","$storedHash"],["url","$url"],
+                              ["m","image/jpeg"],["size","321"],["dim","48x32"]]}
+                """.trimIndent() else """{"sha256":"${item.hash}","size":${item.size},"url":"$publicBase/${item.hash}.jpg"}"""
                 Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-                    .code(200).message("OK").body(json.toResponseBody()).build()
+                    .code(if (optimized) 201 else 200).message("OK").body(json.toResponseBody()).build()
             }.build()
             Blossom.send(server, item, authorization, progress, transport)
         }
@@ -221,7 +244,14 @@ class PublishFlowTest {
                 assertEquals(chosen, vm.state.value.uploadServer)
             }
             assertEquals("imeta", event.tags.single().first())
-            assertEquals("$publicBase/${vm.state.value.media!!.hash}.jpg", event.content)
+            if (optimized) {
+                val url = "$publicBase/$storedHash.jpg"
+                assertEquals(url, event.content)
+                assertEquals(listOf("imeta", "url $url", "m image/jpeg", "x $storedHash",
+                    "size 321", "dim 48x32"), event.tags.single())
+            } else {
+                assertEquals("$publicBase/${vm.state.value.media!!.hash}.jpg", event.content)
+            }
             assertTrue(copy!!.isFile)
             assertFalse(File(context.cacheDir, "captures/source.jpg").exists())
             vm.selectQuality(MediaQuality.ADAPTIVE)

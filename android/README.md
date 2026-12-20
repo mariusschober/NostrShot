@@ -51,7 +51,9 @@ Video uses MP4 with H.264 or HEVC and optional mono or stereo AAC-LC. When the s
 
 Open **Settings → Blossom server → Change**. Enter your HTTPS server address and tap **Save**. You can include a port and base path, such as `https://media.example.com:8443/blossom`. Shot adds `/upload` if needed. If your server returns links on a different domain, choose **Use a separate CDN** and enter its HTTPS origin. Your note relays stay the same.
 
-The default is [blossom.nostr.build](https://blossom.nostr.build). If a custom upload fails, **Retry** tries your server again. **Use blossom.nostr.build for this post** authorizes a second upload and continues publishing once, leaving your saved server unchanged. The first server may already have the file. To switch back permanently, tap **Use default server** in the server editor and save.
+The default is [blossom.nostr.build](https://blossom.nostr.build). It may optimize your file again, even if you chose **Original**, and serve it from a public link that includes your Nostr public key under `blossom.band`. Shot uses the size and hash of the public copy in the note.
+
+If a custom upload fails, **Retry** tries your server again. **Use blossom.nostr.build for this post** authorizes a second upload and continues publishing once, leaving your saved server unchanged. The first server may already have the file. To switch back permanently, tap **Use default server** in the server editor and save.
 
 **Publish makes the file public** on the server shown next to the attachment. With an external signer, expect separate requests to authorize the upload and sign the note. The file may remain public even if you cancel signing the note, the network fails or no relay accepts it. Removing the attachment cannot retract an upload. Retrying in the same editor after upload reuses its URL.
 
