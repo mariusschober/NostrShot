@@ -7,11 +7,14 @@ enum AppConstants {
     static let productName = "Nostr Shot"
     static let bundleIdentifier = "com.nostrbar.app"
     static let loggingSubsystem = "app.nostrbar"
-    static let version = "1.3.1"
+    static let version = "2.0.0"
+    static let sourceCode = URL(string: "https://github.com/mariusschober/NostrShot")!
 
     /// Keychain service name for the private key item.
     static let keychainService = bundleIdentifier
     static let keychainAccount = "nostr-private-key"
+    /// From 2.0 on: the same key, sealed to this Mac's Secure Enclave.
+    static let sealedKeyAccount = "nostr-sealed-key"
 
     /// Default relays (general purpose, currently operating, geographically diverse).
     /// Users can override in Settings.

@@ -1,14 +1,10 @@
-import SwiftUI
 import KeyboardShortcuts
+import SwiftUI
 
-/// The composer content: a quiet text surface with a minimal footer.
-/// Short text sits vertically balanced (Spotlight-style); long text fills the
-/// surface and scrolls. During dictation the footer shows a recording cue.
+/// Your words, and one line of quiet controls below them.
 struct ComposerView: View {
-    @Environment(\.colorScheme) private var scheme
     @ObservedObject var controller: ComposerController
     @ObservedObject private var services: AppServices
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(controller: ComposerController) {
         self.controller = controller
@@ -28,186 +24,177 @@ struct ComposerView: View {
                 trackingSpeech: controller.isListening
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, 18)
-            .padding(.top, 6)
+            .padding(.horizontal, 20)
+            .padding(.bottom, ComposerGeometry.textBottom)
             .accessibilityLabel("New post")
             .accessibilityHint("Write a note to publish to Nostr")
 
-            if !controller.images.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(controller.images) { item in
-                            AttachmentTile(item: item, files: services.notes.files) {
-                                controller.removeImage(item)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                }
-                .frame(height: 70)
-            }
+            if !controller.images.isEmpty { attachments }
             footer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(ShotBackdrop())
-        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .strokeBorder(LinearGradient(colors: [.white.opacity(0.55), .white.opacity(0.09),
-                    .white.opacity(0.24)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
     }
 
-    private func tool(_ symbol: String, _ label: String, _ help: String,
-                      action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 15, weight: .medium))
-                .frame(width: 32, height: 30).contentShape(Rectangle())
+    private var attachments: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(controller.images) { item in
+                    AttachmentTile(item: item, files: services.notes.files) { controller.removeImage(item) }
+                }
+            }
+            .padding(.horizontal, 22)
         }
-        .buttonStyle(.borderless)
-        .accessibilityLabel(label)
-        .help(help)
+        .frame(height: ComposerGeometry.images)
+    }
+
+    // MARK: - Footer
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            tools
+            status
+            Spacer(minLength: 0)
+            publish
+        }
+        .lineLimit(1)
+        .font(.system(size: 13))
+        .padding(.leading, 12)
+        .padding(.trailing, 11)
+        .frame(height: ComposerGeometry.footer)
     }
 
     private var tools: some View {
-        HStack(spacing: 1) {
-            tool("photo", "Attach images", "Attach images (⌘O)", action: controller.chooseImages)
+        HStack(spacing: 0) {
+            Button(action: controller.chooseImages) { Image(systemName: "photo") }
                 .disabled(controller.images.count >= ComposerController.imageLimit || services.notes.unreadable)
-            tool(controller.isListening ? "stop.fill" : "mic", controller.isListening ? "Stop dictation" : "Dictate",
-                 controller.isListening ? "Stop dictation" : "Dictate on this Mac", action: controller.startDictation)
-                .foregroundStyle(controller.isListening ? Color.red : (scheme == .dark ? Color.white : ShotStyle.ink).opacity(0.82))
-                .disabled(services.notes.unreadable)
-            tool("gearshape", "Settings", "Open Nostr Shot settings") { services.openSettings?() }
+                .accessibilityLabel("Attach images").help("Attach images (⌘O)")
+            Button(action: controller.startDictation) {
+                Image(systemName: controller.isListening ? "stop.fill" : "mic")
+                    .foregroundStyle(controller.isListening ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
+            }
+            .disabled(services.notes.unreadable)
+            .accessibilityLabel(controller.isListening ? "Stop dictation" : "Dictate")
+            .help(controller.isListening ? "Stop dictation" : "Dictate. Your voice stays on this Mac.")
+            Button { services.openSettings?(.you) } label: { Image(systemName: "gearshape") }
+                .accessibilityLabel("Settings").help("Settings (⌘,)")
         }
+        .buttonStyle(QuietButton())
         .disabled(services.signing)
-        .padding(.horizontal, 5).padding(.vertical, 3)
-        .background(.primary.opacity(0.075), in: Capsule())
-        .shotGlass()
     }
 
-    private var footer: some View {
-        HStack(spacing: 13) {
-            tools
-            if controller.preparing {
-                ProgressView().controlSize(.small)
-                Text("Preparing images…")
-            } else if controller.isListening {
-                RecordingDot(reduceMotion: reduceMotion)
-                Text("Listening…")
-                if let shortcut = KeyboardShortcuts.getShortcut(for: .startDictation) {
-                    Text(shortcut.description).foregroundStyle(.secondary)
-                }
-            } else if let error = services.recoveryError {
-                Text(error)
-            } else if case .speechError(let message) = controller.phase {
-                Text(message).lineLimit(2).help(message)
-                Button("Retry Dictation") { controller.startDictation() }
-                    .fixedSize()
-            } else if services.relays.isEmpty {
-                Text("Add a relay in Settings to publish.")
-            } else if services.account.publicKey == nil {
-                Text(services.account.label)
-                if services.account != .loading {
-                    Button("Settings…") { services.openSettings?() }
-                }
-            } else if case .message(let message) = controller.phase {
-                Text(message).lineLimit(2)
-            } else if !controller.images.isEmpty {
-                if let server = services.blossomServer {
-                    Text("Public · " + server.absoluteString.dropFirst("https://".count))
-                        .font(.caption).foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.middle)
-                        .help("Publish uploads to " + server.absoluteString)
-                } else {
-                    Text("Set a Blossom server in Settings.")
-                }
-            } else if services.imagePosts.contains(where: { !services.uploading.contains($0.id) }) {
-                Text("Review unsent images in the menu.")
-            } else if services.unconfirmed.contains(where: { !services.sending.contains($0.id) }) {
-                Text("Check unconfirmed notes in the menu.")
-            } else {
-                Label(services.relays.count == 1 ? "Public · 1 relay" : "Public · \(services.relays.count) relays",
-                      systemImage: "globe")
-                    .foregroundStyle(.secondary)
-                    .help(services.account.label)
+    @ViewBuilder private var status: some View {
+        if controller.isListening {
+            VoiceLights(voice: controller.voice)
+            Text("Listening")
+            if let shortcut = KeyboardShortcuts.getShortcut(for: .startDictation) {
+                Text(shortcut.description).foregroundStyle(.soft)
             }
-            Spacer(minLength: 0)
-            Button { controller.publish() } label: {
-                HStack(spacing: 6) {
-                    if services.signing {
-                        ProgressView().controlSize(.small)
-                        Text("Signing…")
-                    } else {
-                        Text("Publish")
-                        ShotGlyph().fill().frame(width: 16, height: 16)
-                        Text("⌘↩").opacity(0.84).font(.system(size: 12, weight: .medium))
-                    }
-                }
-                .font(.system(size: 14, weight: .semibold))
-                .frame(minWidth: 108, minHeight: 28)
+        } else if controller.preparing {
+            ProgressView().controlSize(.small)
+            Text("Preparing images…").foregroundStyle(.soft)
+        } else if controller.approving {
+            Text("Confirm it’s you").foregroundStyle(.soft)
+        } else if let error = services.recoveryError {
+            notice(error)
+        } else if controller.phase == .keyInText {
+            notice("That’s a private key. It stays out of your draft.")
+            Button("Remove It", action: controller.removeKeyFromText).fixedSize()
+        } else if case .speechError(let message) = controller.phase {
+            notice(message)
+            Button("Try Again", action: controller.startDictation).fixedSize()
+        } else if services.account.publicKey == nil {
+            Text(services.account.label).foregroundStyle(.soft)
+            if services.account != .loading {
+                Button("Set Up…") { services.openSettings?(.you) }
             }
-            .buttonStyle(ShotPublishButton())
-            .fixedSize()
-            .accessibilityLabel("Publish note")
-            .help("Publish to the configured relays (⌘Return)")
-            .disabled(services.signing || services.replacingKey || services.relays.isEmpty ||
-                      services.account.publicKey == nil || services.notes.unreadable ||
-                      controller.preparing ||
-                      (!controller.images.isEmpty && services.blossomServer == nil) ||
-                      (controller.images.isEmpty && !controller.hasBody))
+        } else if services.relays.isEmpty {
+            Text("Add a relay to publish.").foregroundStyle(.soft)
+            Button("Relays…") { services.openSettings?(.relays) }
+        } else if case .message(let message) = controller.phase {
+            notice(message)
+        } else if !controller.images.isEmpty, services.blossomServer == nil {
+            Text("Images need a server.").foregroundStyle(.soft)
+            Button("Choose…") { services.openSettings?(.relays) }
+        } else if services.hasUnsent {
+            Label("Something wasn’t sent. See the menu bar.", systemImage: "exclamationmark.circle")
+                .foregroundStyle(.soft)
+        } else {
+            RelayStatus(relays: services.relays, lights: services.relayLights,
+                        images: controller.images.isEmpty ? nil : services.blossomServer) {
+                services.openSettings?(.relays)
+            }
         }
-        .lineLimit(2)
-        .font(.callout)
-        .padding(.horizontal, 14)
-        .padding(.top, 5)
-        .padding(.bottom, 12)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: controller.isListening)
     }
-}
 
-private struct ShotPublishButton: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private func notice(_ message: String) -> some View {
+        Text(message).lineLimit(2).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true).help(message)
+    }
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(enabled ? Color.white : Color.primary.opacity(0.6))
-            .padding(.horizontal, 14)
-            .frame(height: 37)
-            .background {
-                if enabled {
-                    Capsule().fill(LinearGradient(colors: [Color(red: 0.52, green: 0.39, blue: 1),
-                        ShotStyle.violet, Color(red: 0.27, green: 0.19, blue: 0.84)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing))
-                } else {
-                    Capsule().fill(ShotStyle.lilac.opacity(0.19))
-                }
+    private var isReady: Bool {
+        !services.signing && !services.replacingKey && !services.relays.isEmpty && services.account.publicKey != nil
+            && !services.notes.unreadable && !controller.preparing && controller.phase != .keyInText
+            && (controller.images.isEmpty ? controller.hasBody : services.blossomServer != nil)
+    }
+
+    private var publish: some View {
+        Button(action: controller.publish) {
+            HStack(spacing: 7) {
+                Text("Publish")
+                Text("⌘↩").font(.system(size: 12, weight: .medium)).opacity(0.7)
+                Lights(levels: isReady ? [1, 1, 1] : [0, 0, 0], extended: isReady, tone: .white, small: true)
+                    .frame(width: 18, height: 18)
+                    .opacity(isReady ? 1 : 0.6)
             }
-            .overlay(Capsule().strokeBorder(.white.opacity(enabled ? 0.33 : 0.15)))
-            .contentShape(Capsule())
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
-            .opacity(configuration.isPressed ? 0.84 : 1)
+        }
+        .buttonStyle(ShotButton())
+        .fixedSize()
+        .disabled(!isReady)
+        .accessibilityLabel("Publish note")
+        .help("Post to your relays (⌘Return)")
     }
 }
 
-/// Small pulsing red dot indicating active dictation.
-private struct RecordingDot: View {
-    let reduceMotion: Bool
-    @State private var visible = true
+/// One light for each relay. It lights up as soon as that relay is connected.
+private struct RelayStatus: View {
+    let relays: [URL]
+    @ObservedObject var lights: RelayLights
+    let images: URL?
+    let open: () -> Void
+    @State private var hovering = false
 
     var body: some View {
-        Circle()
-            .fill(Color.red)
-            .frame(width: 7, height: 7)
-            .opacity(visible ? 1 : 0.25)
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) {
-                    visible = false
-                }
+        Button(action: open) {
+            HStack(spacing: 7) {
+                Lights(levels: lights.levels(for: relays), small: true).frame(width: 25, height: 25)
+                Text(label).foregroundStyle(.soft).truncationMode(.middle)
             }
-            .accessibilityLabel("Recording")
+            .padding(.leading, 6).padding(.trailing, 11).frame(height: 34)
+            .background(.primary.opacity(hovering ? 0.07 : 0), in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(relays.map { ($0.host() ?? $0.absoluteString) + (lights.isLit($0) ? "" : " · not connected") }
+            .joined(separator: "\n"))
+        .accessibilityLabel(label + ". Relay settings")
+    }
+
+    private var label: String {
+        if let host = images?.host() { return "Public · images on " + host }
+        return "Public · " + (relays.count == 1 ? "1 relay" : "\(relays.count) relays")
+    }
+}
+
+/// The same lights follow your voice while you dictate.
+private struct VoiceLights: View {
+    @ObservedObject var voice: VoiceLevel
+
+    var body: some View {
+        Lights(levels: (0..<5).map { index in
+            max(0.12, min(1, voice.level * 1.9 - Float(abs(index - 2)) * 0.32))
+        }, small: true)
+        .frame(width: 25, height: 25)
+        .accessibilityLabel("Recording")
     }
 }
 
@@ -221,17 +208,17 @@ private struct AttachmentTile: View {
         ZStack(alignment: .topTrailing) {
             Group {
                 if let preview { Image(nsImage: preview).resizable().scaledToFill() }
-                else { Image(systemName: "photo").foregroundStyle(.secondary) }
+                else { Image(systemName: "photo").foregroundStyle(.soft) }
             }
-            .frame(width: 62, height: 58)
+            .frame(width: 66, height: 62)
             .background(.quaternary)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
             .help("\(item.image.width) × \(item.image.height) · " +
                   ByteCountFormatter.string(fromByteCount: Int64(item.image.byteCount), countStyle: .file))
             Button(action: remove) {
                 Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, .black.opacity(0.75))
-                    .font(.system(size: 16)).frame(width: 22, height: 22)
+                    .foregroundStyle(.white, .black.opacity(0.7))
+                    .font(.system(size: 16)).frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Remove image")

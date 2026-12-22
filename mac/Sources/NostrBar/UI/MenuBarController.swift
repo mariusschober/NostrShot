@@ -20,7 +20,8 @@ enum LaunchAtLogin {
 @MainActor
 final class MenuBarController: NSObject, NSMenuDelegate {
     private var statusItem: NSStatusItem?
-    private var allRelaysDown = false
+    private var needsAttention = false
+    private var glowing: Task<Void, Never>?
     private let services: AppServices
     init(services: AppServices) { self.services = services }
 
@@ -36,8 +37,7 @@ final class MenuBarController: NSObject, NSMenuDelegate {
     func install() {
         guard statusItem == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = Self.icon(allRelaysDown: false)
-        item.button?.image?.isTemplate = true
+        item.button?.image = Self.iconNormal
 
         // Left click opens a new post; right click (or control-click) opens the
         // menu. The menu is popped up programmatically on demand.
@@ -74,43 +74,70 @@ final class MenuBarController: NSObject, NSMenuDelegate {
         item.menu = nil
     }
 
-    /// Reflects a serious connectivity problem in the icon (all relays down).
-    func setRelayHealth(allDown: Bool) {
-        guard allDown != allRelaysDown else { return }
-        allRelaysDown = allDown
-        refreshIcon()
-    }
-
+    /// Changes only when something needs you. A relay that rests is not a problem.
     func refreshIcon() {
-        let pending = services.unconfirmed.contains { !services.sending.contains($0.id) }
-        let needsAttention = pending || services.imagePosts.contains { !services.uploading.contains($0.id) } || services.recoveryError != nil || services.relays.isEmpty ||
+        needsAttention = services.hasUnsent || services.recoveryError != nil || services.relays.isEmpty ||
             (services.account != .loading && services.account.publicKey == nil)
-        statusItem?.button?.image = Self.icon(allRelaysDown: allRelaysDown || needsAttention)
-        statusItem?.button?.toolTip = pending ? "Review unconfirmed notes" : allRelaysDown ? "Relays disconnected" : AppConstants.productName
+        if glowing == nil { statusItem?.button?.image = needsAttention ? Self.iconAttention : Self.iconNormal }
+        statusItem?.button?.toolTip = services.hasUnsent ? "Something wasn’t sent" : AppConstants.productName
     }
 
-    // Cached template images to avoid repeated SF Symbol rasterization on health flips.
-    private static let iconNormal: NSImage? = {
-        let img = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
-            guard let cg = NSGraphicsContext.current?.cgContext else { return false }
-            cg.addPath(ShotMark.outline(in: rect, flipped: false))
-            cg.setFillColor(CGColor(gray: 0, alpha: 1))
-            cg.fillPath()
+    /// The lights have landed: the icon shines for a moment.
+    func glow() {
+        glowing?.cancel()
+        statusItem?.button?.image = Self.iconGlowing
+        glowing = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(650))
+            guard !Task.isCancelled, let self else { return }
+            glowing = nil
+            refreshIcon()
+        }
+    }
+
+    /// The middle of the icon and its screen, or nil when macOS hides the icon.
+    var place: (point: CGPoint, screen: NSScreen)? {
+        guard let window = statusItem?.button?.window, window.isVisible, let screen = window.screen,
+              screen.frame.contains(window.frame), window.frame.minY >= screen.visibleFrame.maxY - 2 else { return nil }
+        return (CGPoint(x: window.frame.midX, y: window.frame.midY), screen)
+    }
+
+    private static let iconNormal = icon(description: AppConstants.productName) { context, rect in
+        context.addPath(ShotMark.outline(in: rect, flipped: false))
+        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        context.fillPath()
+    }
+
+    private static let iconGlowing: NSImage = {
+        let image = icon(description: AppConstants.productName) { context, rect in
+            let cut = ShotMark.small, place = ShotMark.fit(cut, into: rect, flipped: false)
+            for (light, path) in zip(cut.lights, cut.paths) {
+                LightImage.fill(path.moved(by: place), light: light, place: place, in: context, tone: .spectrum, dark: false)
+            }
+            context.addPath(cut.dot.moved(by: place))
+            context.setFillColor(ShotMark.color(0x8E5BFF))
+            context.fillPath()
+        }
+        image.isTemplate = false
+        return image
+    }()
+
+    private static func icon(description: String, _ draw: @escaping (CGContext, CGRect) -> Void) -> NSImage {
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            draw(context, rect)
             return true
         }
-        img.accessibilityDescription = AppConstants.productName
-        img.isTemplate = true
-        return img
-    }()
-    private static let iconDown: NSImage? = {
-        let img = NSImage(systemSymbolName: "exclamationmark.circle.fill", accessibilityDescription: AppConstants.productName)
-        img?.isTemplate = true
-        return img
-    }()
-
-    private static func icon(allRelaysDown: Bool) -> NSImage? {
-        allRelaysDown ? iconDown : iconNormal
+        image.accessibilityDescription = description
+        image.isTemplate = true
+        return image
     }
+
+    private static let iconAttention: NSImage? = {
+        let image = NSImage(systemSymbolName: "exclamationmark.circle.fill",
+                            accessibilityDescription: AppConstants.productName + ", needs attention")
+        image?.isTemplate = true
+        return image
+    }()
 
     /// Rebuilt each time the menu opens so shortcuts and state stay current.
     func menuWillOpen(_ menu: NSMenu) {

@@ -22,7 +22,16 @@ class RelayMessageParserTest {
             """["OK","abc",false,"rate-limited: wait\n5s \u0022please\u0022"]"""
         )
         assertFalse(ok!!.accepted)
-        assertEquals("rate-limited: wait\n5s \"please\"", ok.reason)
+        assertEquals("rate-limited: wait 5s \"please\"", ok.reason)
+    }
+
+    @Test
+    fun reasonBecomesOneShortHarmlessLine() {
+        // A right-to-left override, a zero width space, a tab and a bell must not reach the screen.
+        val tricky = RelayMessageParser.parseOk("""["OK","abc",false," a\u202e\u200bb\t\n c\u0007 "]""")
+        assertEquals("ab c", tricky!!.reason)
+        val long = RelayMessageParser.parseOk("""["OK","abc",false,"${"x".repeat(5000)}"]""")
+        assertEquals(120, long!!.reason.length)
     }
 
     @Test

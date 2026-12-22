@@ -9,6 +9,10 @@ test -n "$NAME"
 EXEC=NostrShot
 PRODUCT=NostrBar
 BUILD_FLAGS=(-c "$CONFIG")
+# SwiftPM stamps the oldest supported macOS into the binary as its SDK. macOS would
+# then draw windows and controls the way they looked in that version.
+SDK=$(xcrun --sdk macosx --show-sdk-version)
+BUILD_FLAGS+=(-Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$SDK")
 if [[ "${SWIFTPM_DISABLE_SANDBOX:-}" == 1 ]]; then BUILD_FLAGS+=(--disable-sandbox); fi
 VERSION=$(sed -n 's/.*static let version = "\([^"]*\)".*/\1/p' Sources/NostrBar/AppConstants.swift)
 
@@ -23,12 +27,13 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # SwiftPM's Bundle.module resolves the recorder's strings here on installed Macs.
 ditto "$BIN/$SHORTCUTS" "$APP/Contents/Resources/$SHORTCUTS"
 
-# Regenerate when either the glyph or glass treatment changes.
-if [[ ! -f build/AppIcon.icns || scripts/make_icon.swift -nt build/AppIcon.icns || Sources/NostrBar/UI/ShotMark.swift -nt build/AppIcon.icns ]]; then
-    cat Sources/NostrBar/UI/ShotMark.swift scripts/make_icon.swift > build/RenderShot.swift
-    swift build/RenderShot.swift build/icon.iconset build/AppIcon.icns >/dev/null
+# The layered icon needs Xcode's compiler. Without Xcode the flat one is used.
+# After changing the mark, run scripts/make_icon.sh.
+if xcrun --find actool >/dev/null 2>&1 && scripts/compile_icon.sh build/icon >/dev/null; then
+    cp build/icon/Assets.car build/icon/AppIcon.icns "$APP/Contents/Resources/"
+else
+    cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 fi
-cp build/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -52,8 +57,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 	<key>CFBundleShortVersionString</key>
 	<string>$VERSION</string>
 	<key>CFBundleVersion</key>
-	<string>7</string>
+	<string>8</string>
 	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
 	<string>AppIcon</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
@@ -72,8 +79,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 REVISION=$(git rev-parse --verify HEAD || echo unknown)
-if [ -n "$(git status --porcelain -- Sources Package.swift Package.resolved scripts)" ]; then REVISION="$REVISION-dirty"; fi
-SOURCE_HASH=$(find Sources scripts -type f -print | LC_ALL=C sort | while read -r path; do shasum -a 256 "$path"; done | shasum -a 256 | cut -d' ' -f1)
+if [ -n "$(git status --porcelain -- Sources Resources Package.swift Package.resolved scripts)" ]; then REVISION="$REVISION-dirty"; fi
+SOURCE_HASH=$(find Sources Resources scripts -type f -print | LC_ALL=C sort | while read -r path; do shasum -a 256 "$path"; done | shasum -a 256 | cut -d' ' -f1)
 plutil -insert NostrShotRevision -string "$REVISION" "$APP/Contents/Info.plist"
 plutil -insert NostrShotSourceSHA256 -string "$SOURCE_HASH" "$APP/Contents/Info.plist"
 plutil -insert NostrShotToolchain -string "$(swift --version | head -1)" "$APP/Contents/Info.plist"
@@ -90,7 +97,12 @@ else
 fi
 dwarfdump --uuid "$SYMBOLS/$EXEC.dSYM" | grep -q "$UUID"
 strip -x -S "$APP/Contents/MacOS/$EXEC" 2>/dev/null || true
-codesign --force --sign "${NOSTRBAR_SIGN_IDENTITY:--}" "$APP"
+# The Hardened Runtime keeps other programs from loading code into this one and
+# reading the private key through it. Never build without it.
+codesign --force --options runtime --entitlements Resources/NostrShot.entitlements \
+    --sign "${NOSTRBAR_SIGN_IDENTITY:--}" "$APP"
 codesign --verify --deep --strict "$APP"
+SIGNATURE=$(codesign --display --verbose=4 "$APP" 2>&1)
+[[ "$SIGNATURE" == *"flags="*"runtime"* ]] || { echo "Hardened Runtime is missing" >&2; exit 1; }
 
 echo "Built $APP"

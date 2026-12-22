@@ -3,6 +3,7 @@ package com.nostrpost.app
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.drawable.AdaptiveIconDrawable
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.*
@@ -29,12 +30,15 @@ class LauncherIconTest {
                 layer.draw(Canvas(bitmap))
                 val pixels = IntArray(192 * 192)
                 bitmap.getPixels(pixels, 0, 192, 0, 0, 192, 192)
-                assertTrue(pixels.count { it == android.graphics.Color.WHITE } in 2200..10500)
                 System.getenv("NOSTR_SCREENSHOTS")?.let { dir ->
                     java.io.File(dir, "shot-$name.png").outputStream().use {
                         bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
                     }
                 }
+                // The mark is easy to see and leaves the night around it free. The point is white.
+                val bright = pixels.count { Color.luminance(it) > .3f }
+                assertTrue("$name: $bright bright pixels", bright in 2200..10500)
+                assertTrue(pixels.count { it == Color.WHITE } > 200)
             }
         }
     }

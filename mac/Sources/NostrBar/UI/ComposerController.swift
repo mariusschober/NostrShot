@@ -9,6 +9,8 @@ final class ComposerController: NSObject, ObservableObject {
         case idle
         case speechError(String)
         case message(String)
+        /// A private key was pasted. It is neither saved nor sent.
+        case keyInText
     }
 
     @Published private(set) var phase: Phase = .idle
@@ -53,8 +55,13 @@ final class ComposerController: NSObject, ObservableObject {
     @Published private(set) var preparing = false
     private var queue: [ImageInput] = []
     private var choosing = false
+    /// Waiting for Touch ID or the Mac password.
+    @Published private(set) var approving = false
+    let voice = VoiceLevel()
+    /// Where the next shot starts. Empty for posts that did not come from here.
+    private var launch: CGPoint?
     let services: AppServices
-    private let panel: ComposerPanel
+    let panel: ComposerPanel
     private var keyMonitor: Any?
     private var selection = NSRange(location: 0, length: 0)
     private var speechTask: Task<Void, Never>?
@@ -76,13 +83,11 @@ final class ComposerController: NSObject, ObservableObject {
         hasBody = Self.hasContent(services.notes.state.draft)
         selection.location = max(0, min(services.notes.state.cursor, services.notes.state.draft.utf16.count))
         requestedSelection = selection
-        panel = ComposerPanel(content: NSView())
+        panel = ComposerPanel()
         super.init()
         let hosting = NSHostingView(rootView: ComposerView(controller: self))
         hosting.sizingOptions = []
-        hosting.frame = NSRect(origin: .zero, size: AppConstants.composerSize)
-        panel.contentView = hosting
-        panel.setContentSize(AppConstants.composerSize)
+        panel.show(hosting)
         panel.hasImages = !images.isEmpty
         panel.onImages = { [weak self] in self?.attach($0) }
         panel.onResignKey = { [weak self] in self?.handleResignKey() }
@@ -92,7 +97,7 @@ final class ComposerController: NSObject, ObservableObject {
     // or activating the application. No keyboard focus is taken from other apps.
     func prepareEditor() {
         guard !isVisible, editor == nil else { return }
-        positionOnActiveScreen()
+        panel.place(on: activeScreen)
         panel.contentView?.layoutSubtreeIfNeeded()
         panel.initialFirstResponder = editor
         // Prepare the backing store without making the panel key or visible.
@@ -103,9 +108,10 @@ final class ComposerController: NSObject, ObservableObject {
     // MARK: - Visibility
 
     func showOrFocus(prefill: String? = nil) {
+        services.useRelays(for: .composer, true)
         if !isVisible {
-            positionOnActiveScreen()
-            if phase != .idle { phase = .idle }
+            panel.place(on: activeScreen)
+            if phase != .idle, phase != .keyInText { phase = .idle }
         }
         if let prefill, !services.signing, !services.notes.unreadable {
             stopDictation()
@@ -160,16 +166,15 @@ final class ComposerController: NSObject, ObservableObject {
         stopDictation()
         removeKeyMonitor()
         if isVisible { panel.orderOut(nil) }
+        Focus.giveBack()
+        services.useRelays(for: .composer, false)
         flushDraftSave()
         isClosing = false
     }
 
     private func bringToFront() {
-        if NSApp.isHidden { NSApp.unhide(nil) }
-        // The modern activate() refuses to steal focus unless called within a
-        // user-interaction context; launchers and palettes have relied on
-        // ignoringOtherApps for this exact scenario for years.
-        if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
+        if NSApp.isHidden { NSApp.unhideWithoutActivation() }
+        if !panel.isVisible { panel.fadeIn() }
         panel.makeKeyAndOrderFront(nil)
         if !panel.isVisible {
             // Background accessory apps sometimes have orderFront ignored.
@@ -179,7 +184,8 @@ final class ComposerController: NSObject, ObservableObject {
     }
 
     private func handleResignKey() {
-        guard !isClosing, !choosing else { return }
+        // Dialogs from macOS take the keyboard for a moment. Stay open for them.
+        guard !isClosing, !choosing, !approving, !(isListening && dictation.isAsking) else { return }
         hide()
     }
 
@@ -201,21 +207,42 @@ final class ComposerController: NSObject, ObservableObject {
     func flushDraftSave() {
         draftSaveTask?.cancel()
         draftSaveTask = nil
-        services.saveDraft(text, cursor: selection.location)
+        guard holdsKey else {
+            if phase == .keyInText { phase = .idle }
+            services.saveDraft(text, cursor: selection.location)
+            return
+        }
+        // Keep the words and leave the key out. It never reaches the disk.
+        if phase != .keyInText { phase = .keyInText }
+        let safe = SecretGuard.redacted(text, owner: services.account.publicKey)
+        services.saveDraft(safe, cursor: min(selection.location, safe.utf16.count))
     }
 
-    /// Opens centered on the screen the user is working on (screen with mouse).
-    private func positionOnActiveScreen() {
-        let mouseLocation = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(mouseLocation) } ?? NSScreen.main
-        guard let visibleFrame = screen?.visibleFrame else { return }
+    private var holdsKey: Bool { SecretGuard.containsKey(text, owner: services.account.publicKey) }
 
-        let size = panel.frame.size
-        let origin = CGPoint(
-            x: visibleFrame.midX - size.width / 2,
-            y: visibleFrame.midY - size.height / 2
-        )
-        if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
+    func removeKeyFromText() {
+        guard !services.signing else { return }
+        text = SecretGuard.redacted(text, owner: services.account.publicKey)
+        selection = NSRange(location: text.utf16.count, length: 0)
+        requestedSelection = selection
+        focusToken += 1
+        // Undo must not bring it back.
+        editor?.breakUndoCoalescing()
+        panel.undoManager?.removeAllActions()
+        phase = .idle
+        flushDraftSave()
+    }
+
+    /// The screen the person is working on.
+    private var activeScreen: NSScreen? {
+        let pointer = NSEvent.mouseLocation
+        return NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
+    }
+
+    /// Hands over the starting point of a shot, once.
+    func takeLaunch() -> CGPoint? {
+        defer { launch = nil }
+        return launch
     }
 
     // MARK: - Publishing
@@ -232,6 +259,7 @@ final class ComposerController: NSObject, ObservableObject {
             if services.account == .missing { onNeedsSetup?() }
             return
         }
+        guard !holdsKey else { phase = .keyInText; return }
 
         // Flush only if text has not yet reached disk. The signed event replaces
         // this draft atomically so a crash on either side leaves a recovery copy.
@@ -248,18 +276,30 @@ final class ComposerController: NSObject, ObservableObject {
             }
             let post = ImagePost(id: UUID(), caption: original, images: images, author: author,
                                  server: server, destinations: targets, created: Date())
-            do {
-                try services.notes.stage(post)
-                clearEditor()
-                services.startUpload(post)
-            } catch { phase = .message("Couldn’t save images. Nothing was sent.") }
+            guard services.protection?.asksPerson == true else { send(post, approval: nil); return }
+            services.signing = true
+            Task {
+                defer { services.signing = false }
+                do {
+                    let approval = try await approve()
+                    guard text == original, images == post.images, author == services.account.publicKey,
+                          !services.replacingKey else {
+                        approval?.end()
+                        phase = .message("Draft or settings changed. Review before publishing.")
+                        return
+                    }
+                    send(post, approval: approval)
+                } catch { phase = .message("Not posted. Your draft is still here.") }
+            }
             return
         }
         services.signing = true
         Task {
             defer { services.signing = false }
             do {
-                let event = try await services.keyManager.signNote(content: body)
+                let approval = try await approve()
+                defer { approval?.end() }
+                let event = try await services.keyManager.signNote(content: body, approval: approval)
                 guard text == original, author == event.pubkey, author == services.account.publicKey,
                       !services.replacingKey, services.relays == targets else {
                     phase = .message("Draft or settings changed. Review before publishing.")
@@ -267,14 +307,42 @@ final class ComposerController: NSObject, ObservableObject {
                 }
                 let note = PendingNote(event: event, destinations: targets)
                 try services.notes.enqueue(note)
+                launch = panel.launchPoint
                 clearEditor()
                 services.deliver(note)
             } catch NoteStore.Failure.duplicate {
                 phase = .message("This note is already awaiting confirmation.")
+            } catch EventError.privateKeyInText {
+                phase = .keyInText
+            } catch KeyManager.KeyFailure.declined {
+                phase = .message("Not posted. Your draft is still here.")
             } catch {
                 phase = .message("Couldn’t sign or save. Nothing was sent.")
             }
         }
+    }
+
+    private func send(_ post: ImagePost, approval: Approval?) {
+        do {
+            try services.notes.stage(post)
+            launch = panel.launchPoint
+            clearEditor()
+            services.startUpload(post, approval: approval)
+        } catch {
+            approval?.end()
+            phase = .message("Couldn’t save images. Nothing was sent.")
+        }
+    }
+
+    /// Asks for Touch ID or the Mac password when this key is set to ask.
+    private func approve() async throws -> Approval? {
+        guard services.protection?.asksPerson == true else { return nil }
+        approving = true
+        defer {
+            approving = false
+            if isVisible { panel.makeKey() }
+        }
+        return try await services.keyManager.approvePost()
     }
 
     private func clearEditor() {
@@ -295,6 +363,8 @@ final class ComposerController: NSObject, ObservableObject {
         guard !choosing, !services.signing, !services.notes.unreadable else { return }
         stopDictation()
         choosing = true
+        // The file browser needs an active app for its keyboard shortcuts.
+        Focus.borrow()
         let picker = NSOpenPanel()
         picker.allowedContentTypes = ImageIntake.types
         picker.allowsMultipleSelection = true
@@ -403,11 +473,14 @@ final class ComposerController: NSObject, ObservableObject {
             self.phase = .speechError(message)
         }
         dictation.onFinished = { [weak self] in self?.stopDictation() }
+        dictation.onLevel = { [weak voice] in voice?.hear($0) }
         phase = .idle
         isListening = true
         speechTask = Task { [weak self] in
             guard let self, !Task.isCancelled, self.isListening, self.isVisible else { return }
             await self.dictation.start()
+            // macOS may have asked for the microphone first.
+            if self.isListening, self.isVisible, !self.panel.isKeyWindow { self.panel.makeKey() }
         }
     }
 
@@ -417,6 +490,7 @@ final class ComposerController: NSObject, ObservableObject {
         speechTask?.cancel()
         speechTask = nil
         dictation.stop()
+        voice.level = 0
         insertion = nil
         if let beforeSpeech { remember(beforeSpeech, name: "Dictation") }
         beforeSpeech = nil
@@ -451,6 +525,16 @@ final class ComposerController: NSObject, ObservableObject {
             chooseImages()
             return nil
         }
+        if modifiers == [.command], !event.modifierFlags.contains(.shift), event.charactersIgnoringModifiers == "," {
+            services.openSettings?(.you)
+            return nil
+        }
+        if modifiers == [.command], !event.modifierFlags.contains(.shift),
+           event.charactersIgnoringModifiers?.lowercased() == "w" {
+            // The pane has no close button, so AppKit would only beep.
+            hide()
+            return nil
+        }
         if event.keyCode == 36, modifiers == [.command], !event.modifierFlags.contains(.shift) { // ⌘Return
             publish()
             return nil
@@ -463,5 +547,18 @@ final class ComposerController: NSObject, ObservableObject {
             return nil
         }
         return event
+    }
+}
+
+/// How loud the voice is. Separate from the controller, so that speaking
+/// redraws a few lights and nothing else.
+@MainActor
+final class VoiceLevel: ObservableObject {
+    @Published var level: Float = 0
+
+    /// Rises at once and falls slowly, like an eye would expect.
+    func hear(_ value: Float) {
+        let next = value > level ? value : level * 0.72 + value * 0.28
+        if abs(next - level) > 0.02 { level = next }
     }
 }

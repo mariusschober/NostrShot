@@ -30,11 +30,9 @@ struct ImageFiles: Sendable {
 
     func store(_ prepared: PreparedImage) throws -> LocalImage {
         let local = LocalImage(id: UUID(), image: prepared.attachment)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
         do {
-            try prepared.data.write(to: file(local), options: .atomic)
-            try prepared.thumbnail.write(to: preview(local), options: .atomic)
+            try PrivateFile.write(prepared.data, to: file(local))
+            try PrivateFile.write(prepared.thumbnail, to: preview(local))
             return local
         } catch {
             remove([local])

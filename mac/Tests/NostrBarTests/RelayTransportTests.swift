@@ -173,6 +173,7 @@ private final class SocketFixture: Sendable {
     }
 
     var totalSent: Int { sockets.withLock { $0.reduce(0) { $0 + $1.sentCount } } }
+    var count: Int { sockets.withLock { $0.count } }
 
     func make(_: URL, _ onOpen: @escaping @Sendable () -> Void,
               _ onClose: @escaping @Sendable () -> Void) -> any RelayTransport {
@@ -243,5 +244,89 @@ private final class FakeSocket: RelayTransport, Sendable {
 
     func ping(completion: @escaping @Sendable (Bool) -> Void) {
         if let pong { completion(pong) }
+    }
+}
+
+/// Relays connect while someone writes or a note is on its way, and at no other time.
+extension RelayTransportTests {
+    private var signed: NostrEvent { event }
+
+    private func settle(_ condition: @Sendable () async -> Bool) async throws {
+        let until = ContinuousClock.now + .seconds(2)
+        while await !condition(), ContinuousClock.now < until { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(await condition())
+    }
+
+    @Test func aRestingPoolOpensNothingUntilItIsNeeded() async throws {
+        let sockets = SocketFixture(reply: Self.accepted)
+        let pool = RelayPool(resting: true, makeTransport: sockets.make)
+        await pool.setRelays([url])
+        await pool.reconnectUnhealthy()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(sockets.count == 0)
+
+        await pool.wake()
+        try await settle { await pool.statusSnapshot().first?.state == .connected }
+        #expect(sockets.count == 1)
+        await pool.rest()
+        try await settle { await pool.statusSnapshot().first?.state == .disconnected }
+
+        // A publish may still open a relay that rests, and the relay closes again afterwards.
+        let progress = await pool.publish(signed, to: [url]) { _ in }
+        #expect(progress == DeliveryProgress(accepted: 1, total: 1))
+        try await settle { await pool.statusSnapshot().first?.state == .disconnected }
+        #expect(sockets.count == 2)
+        await pool.shutdownAll()
+    }
+
+    @Test func restingWaitsForTheAnswer() async throws {
+        let sockets = SocketFixture()
+        let connection = RelayConnection(url: url, makeTransport: sockets.make)
+        let result = Task { await connection.publish(id: event.id, messageJSON: "event", deadline: .seconds(30)) }
+        var creation = sockets.created.makeAsyncIterator()
+        let socket = try #require(await creation.next())
+        var sent = socket.sent.makeAsyncIterator()
+        #expect(await sent.next() == "event")
+        await connection.rest()
+        #expect(connection.state == .connected)
+        socket.deliver(Self.accepted)
+        #expect(await result.value == .accepted("saved"))
+        try await settle { connection.state == .disconnected }
+        await connection.shutdown()
+    }
+
+    @Test func aFailedOpeningTriesAgainWithinTheDeadline() async throws {
+        let sockets = SocketFixture(reply: Self.accepted, openOnStart: false)
+        let connection = RelayConnection(url: url, makeTransport: sockets.make)
+        let result = Task { await connection.publish(id: event.id, messageJSON: "event", deadline: .seconds(5)) }
+        var creation = sockets.created.makeAsyncIterator()
+        try #require(await creation.next()).close()
+        let second = try #require(await creation.next())
+        second.open()
+        #expect(await result.value == .accepted("saved"))
+        #expect(second.sentCount == 1)
+        await connection.shutdown()
+    }
+
+    @Test func wakingLeavesAnOpeningInProgressAlone() async throws {
+        let sockets = SocketFixture(openOnStart: false)
+        let connection = RelayConnection(url: url, makeTransport: sockets.make)
+        await connection.wake()
+        await connection.wake()
+        #expect(sockets.count == 1)
+        #expect(connection.state == .connecting)
+        await connection.shutdown()
+    }
+
+    @Test func namesEachRelayThatAnswered() async throws {
+        let sockets = SocketFixture(reply: Self.rejected)
+        let pool = RelayPool(makeTransport: sockets.make)
+        await pool.setRelays([url])
+        let answers = OSAllocatedUnfairLock(initialState: [URL: RelayConnection.PublishResult]())
+        _ = await pool.publish(signed, to: [url], onResult: { url, result in
+            answers.withLock { $0[url] = result }
+        }) { _ in }
+        #expect(answers.withLock { $0 } == [url: .rejected("blocked")])
+        await pool.shutdownAll()
     }
 }

@@ -1,154 +1,178 @@
 <resources>
     <string name="app_name">Nostr Shot</string>
 
-    <!-- Composer -->
-    <string name="composer_hint">What\'s on your mind?</string>
+    <!-- Everywhere -->
     <string name="action_publish">Publish</string>
     <string name="action_publishing">Publishing…</string>
-    <string name="status_published">Published</string>
     <string name="action_retry">Retry</string>
     <string name="action_dismiss">Dismiss</string>
     <string name="action_settings">Settings</string>
+    <string name="action_copy">Copy</string>
+    <string name="action_copied">Copied</string>
     <string name="action_copy_link">Copy link</string>
     <string name="action_open">Open</string>
     <string name="action_done">Done</string>
     <string name="action_add">Add</string>
     <string name="action_remove">Remove</string>
-    <string name="action_back">← Back</string>
+    <string name="action_back">Back</string>
     <string name="action_cancel">Cancel</string>
-    <string name="no_app_for_link">No app to open the link</string>
-    <string name="cd_settings">Settings</string>
+    <string name="action_paste">Paste</string>
+    <string name="action_show">Show</string>
+    <string name="action_hide">Hide</string>
     <string name="cd_new_post">New Nostr post</string>
 
-    <!-- Setup -->
-    <string name="setup_title">Nostr Shot</string>
-    <string name="setup_intro">Choose how to sign your public notes.</string>
-    <string name="setup_recommended">Recommended</string>
-    <string name="setup_use_signer">Use Android signer</string>
-    <string name="setup_install_signer">A signer keeps your private key outside Nostr Shot. Install Amber, then return here to connect.</string>
-    <string name="setup_learn_signers">Get Amber ↗</string>
-    <string name="setup_signer_help">Your private key stays in your signer. You control which posts it can sign.</string>
-    <string name="setup_store_key">Import a private key</string>
-    <string name="setup_create_identity">Create a new identity</string>
-    <string name="setup_local_help">Local keys are encrypted on this device. Keep a separate backup so you can recover your identity.</string>
-
-    <!-- Import -->
-    <string name="import_title">Private key</string>
-    <string name="import_intro">Paste your nsec or 64-char hex secret. It will be encrypted with the Android Keystore.</string>
-    <string name="import_placeholder">nsec1…</string>
-    <string name="import_show">Show</string>
-    <string name="import_hide">Hide</string>
-    <string name="import_storage_note">Stored encrypted using Android Keystore (StrongBox when available). Not backed up.</string>
-    <string name="import_button">Import</string>
-    <string name="import_back">Back</string>
-
-    <!-- Confirm / create identity -->
-    <string name="confirm_title">Is this your identity?</string>
-    <string name="confirm_intro">Make sure this npub matches the key you are importing. Otherwise your posts will be published under a different identity.</string>
-    <string name="confirm_button">This is my identity</string>
-    <string name="create_backup_title">Back up your new key</string>
-    <string name="create_backup_intro">This secret key (nsec) is shown only once. Write it down or store it in a password manager. Anyone who has it can post as you; nobody can recover it for you.</string>
-    <string name="create_private_key_label">Private key (nsec)</string>
-    <string name="create_show_secret">Show secret</string>
-    <string name="create_hide_secret">Hide secret</string>
-    <string name="create_stored">I stored my key</string>
-    <string name="create_confirm_title">Confirm your identity</string>
-    <string name="create_confirm_intro">Check that this public key (npub) is the identity you will post with. It is safe to share.</string>
-    <string name="create_button">Create identity</string>
-    <string name="create_back_to_key">Back to key</string>
-
-    <!-- Settings -->
-    <string name="settings_title">Settings</string>
-    <string name="settings_identity">Identity</string>
-    <string name="settings_android_signer">Android signer</string>
-    <string name="settings_stored_securely">Stored securely on this device</string>
-    <string name="settings_protection">Protection: %1$s</string>
-    <string name="settings_protection_unknown">Unknown</string>
-    <string name="settings_not_setup">Not set up</string>
-    <string name="settings_copy_npub">Copy npub</string>
-    <string name="settings_test_one_tap">Test one-tap</string>
-    <string name="settings_checking">Checking…</string>
-    <string name="settings_one_tap_ready">✓ Background signing is available</string>
-    <string name="settings_one_tap_pin">✗ Your signer needs attention</string>
-    <string name="settings_no_signer_configured">No signer configured</string>
-    <string name="settings_fix_help">Check whether your signer allows Nostr Shot to sign text notes. You can also approve each post individually.</string>
-    <string name="settings_open_signer">Open signer</string>
-    <string name="settings_change_signer">Change signer</string>
-    <string name="settings_device_unlock_help">Your signer controls when approval is required.</string>
-    <string name="settings_remove_key">Remove key</string>
-    <string name="settings_relays">Relays</string>
-    <string name="settings_relay_hint">wss://…</string>
-    <string name="settings_relay_invalid">Enter a valid wss:// relay URL</string>
-    <string name="settings_relay_duplicate">Already in the list</string>
-    <string name="settings_reset_relays">Reset defaults</string>
-    <string name="settings_about">About</string>
-    <string name="settings_about_version">Nostr Shot %1$s</string>
-    <string name="settings_about_body">Post text, a photo or a video. Draft text stays on this device. Attachments are temporary.</string>
-    <string name="settings_remove_title">Remove key?</string>
-    <string name="settings_remove_text">Your private key will be deleted from this device. Your draft and relay list are kept. You must have a backup elsewhere.</string>
-    <string name="settings_remove_confirm">Remove</string>
-    <string name="settings_change_title">Change signer?</string>
-    <string name="settings_change_text">The current identity is removed from this device. Your draft and relay list are kept. You will choose a signer or import a key next.</string>
-    <string name="settings_change_confirm">Change</string>
-
-    <plurals name="settings_relay_count">
-        <item quantity="one">%1$d relay. Delivery is confirmed when it accepts your note.</item>
-        <item quantity="other">%1$d relays. Delivery is confirmed when one accepts your note.</item>
-    </plurals>
-
-    <!-- Widget / shortcuts -->
-    <string name="widget_description">Write a note or resume a draft. Resize for more space.</string>
-    <string name="shortcut_new_post">New post</string>
-    <string name="shortcut_new_post_long">New post to Nostr</string>
-
-    <!-- MainActivity toasts -->
-    <string name="toast_signer_connected">Signer connected</string>
-    <string name="toast_signer_pubkey_failed">Failed to get public key from signer</string>
-    <string name="toast_signer_cancelled">Signer connection cancelled</string>
-    <string name="toast_signer_launch_failed">Unable to launch signer</string>
-    <string name="toast_no_signer_app">No signer app found</string>
-    <string name="toast_key_imported">Key imported securely</string>
-    <string name="toast_identity_created">New identity created</string>
-    <string name="toast_copied_npub">Copied npub</string>
-    <string name="toast_key_removed">Key removed</string>
-
-    <!-- Keystore / storage errors that reach the UI -->
-    <string name="error_settings_reset">Stored settings were reset because they could not be read</string>
-    <string name="error_storage">Could not update storage. Please try again.</string>
-    <string name="on_device">On this device</string>
-    <string name="external_signer">External signer</string>
-    <string name="draft_saved">Draft saved</string>
-    <string name="draft_saving">Saving…</string>
-    <string name="draft_unsaved">Unsaved</string>
-    <string name="draft_info">%1$s · %2$d</string>
-    <string name="relay_minimum">Keep at least one relay for publishing.</string>
-    <string name="reset_question">Replace your relay list with the defaults?</string>
-    <string name="copied_link">Link copied</string>
-    <string name="published_on">Accepted by %1$s</string>
+    <!-- Composer -->
+    <string name="composer_hint">What’s on your mind?</string>
     <string name="public_note">New note</string>
     <plurals name="public_relays">
         <item quantity="one">Public · %1$d relay</item>
         <item quantity="other">Public · %1$d relays</item>
     </plurals>
+    <string name="remove_key">Take the key out</string>
+    <string name="covered">Another app is drawing over Nostr Shot. Close it, then tap again.</string>
+
+    <!-- The moment of posting -->
+    <string name="status_sending">On its way</string>
+    <string name="status_uploading">Uploading %1$d%%</string>
+    <string name="status_uploading_to">to %1$s</string>
+    <string name="status_published">Published</string>
+    <plurals name="relays_accepted">
+        <item quantity="one">%1$d of %2$d relay</item>
+        <item quantity="other">%1$d of %2$d relays</item>
+    </plurals>
+    <string name="copied_link">Link copied</string>
+    <string name="no_app_for_link">No app to open the link</string>
     <string name="failed_clear">Published, but the previous draft may reappear. Do not publish it again.</string>
     <string name="retry_save">Retry save</string>
+
+    <!-- Quick editor -->
+    <string name="quick_expand">Open full editor</string>
+    <string name="quick_close">Close editor</string>
+
+    <!-- First run -->
+    <string name="setup_title">Nostr Shot</string>
+    <string name="setup_intro">Think it. Shoot it.\nIt lands on every relay you choose.</string>
+    <string name="setup_create_identity">Create a new identity</string>
+    <string name="setup_store_key">Import a private key</string>
+    <string name="setup_connect">Connect %1$s</string>
+    <string name="setup_connect_unknown">Connect your signer</string>
+    <string name="setup_signer_help">Your key stays in your signer. Nostr Shot never sees it.</string>
+    <string name="setup_install_signer">Rather keep your key in an app of its own?</string>
+    <string name="setup_learn_signers">Get Amber ↗</string>
+
+    <!-- A private key on screen -->
+    <string name="secret_hidden">Hidden private key</string>
+    <string name="secret_clip">It leaves the clipboard after a minute, or when you come back here.</string>
+    <string name="create_backup_title">This is you</string>
+    <string name="create_backup_intro">No account, no email. This key is your identity. Whoever has it is you, and nobody can reset it.</string>
+    <string name="create_stored">I saved it somewhere safe</string>
+    <string name="create_button">Start posting</string>
+    <string name="backup_title">Your private key</string>
+    <string name="backup_intro">Whoever has this key is you on Nostr. Nobody can reset it. Save it in your password manager.</string>
+    <string name="backup_failed">Your key could not be shown. It is unchanged.</string>
+
+    <!-- Import -->
+    <string name="import_title">Private key</string>
+    <string name="import_intro">It is encrypted on this phone and never leaves it.</string>
+    <string name="import_placeholder">nsec1…</string>
+    <string name="import_button">Continue</string>
+    <string name="confirm_title">Is this you?</string>
+    <string name="confirm_intro">Your posts will carry this public name.</string>
+    <string name="confirm_button">Yes, that’s me</string>
+
+    <!-- Asking with the phone's screen lock -->
+    <string name="owner_post">Publish this note?</string>
+    <string name="owner_backup">Show your private key?</string>
+    <string name="owner_change">Change this setting?</string>
+    <string name="owner_reason">Confirm that it’s you.</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_identity">You on Nostr</string>
+    <string name="settings_not_setup">Not set up</string>
+    <string name="settings_local">Encrypted on this phone</string>
+    <string name="settings_protection">Protection: %1$s</string>
+    <string name="settings_protection_unknown">Unknown</string>
+    <string name="settings_asks">Ask before each post</string>
+    <string name="settings_asks_help">With your fingerprint, face or PIN. Then nobody who picks up your phone can post as you.</string>
+    <string name="settings_asks_none">Set a screen lock on your phone to use this.</string>
+    <string name="settings_backup">Back up your key</string>
+    <string name="settings_remove_key">Remove key</string>
+    <string name="settings_remove_title">Remove your key from this phone?</string>
+    <string name="settings_remove_text">Without a backup you can never post as this identity again. Notes you posted stay on the relays. Your draft and your relays stay here.</string>
+    <string name="settings_remove_confirm">Remove</string>
+    <string name="settings_remove_backup">Back up first</string>
+    <string name="settings_android_signer">Your signer holds the key</string>
+    <string name="settings_test_one_tap">Test one-tap posting</string>
+    <string name="settings_checking">Checking…</string>
+    <string name="settings_one_tap_ready">One tap is enough. Your signer signs in the background.</string>
+    <string name="settings_one_tap_pin">Your signer asks each time. Allow Nostr Shot to sign text notes there to post with one tap.</string>
+    <string name="settings_open_signer">Open signer</string>
+    <string name="settings_change_signer">Change signer</string>
+    <string name="settings_change_title">Change signer?</string>
+    <string name="settings_change_text">This identity leaves Nostr Shot. Your draft and your relays stay here. You choose a signer or a key next.</string>
+    <string name="settings_change_confirm">Change</string>
+
+    <string name="settings_relays">Relays</string>
+    <plurals name="settings_relay_count">
+        <item quantity="one">Your posts go to %1$d relay</item>
+        <item quantity="other">Your posts go to %1$d relays</item>
+    </plurals>
+    <string name="settings_relays_help">Each one keeps its own copy, so no single company can silence you.</string>
+    <string name="settings_relay_hint">relay.example.com</string>
+    <string name="settings_relay_invalid">That isn’t a relay address. It looks like relay.example.com.</string>
+    <string name="settings_relay_duplicate">You already use this relay.</string>
+    <string name="settings_remove_relay">Remove %1$s</string>
+    <string name="settings_reset_relays">Reset defaults</string>
+    <string name="reset_question">Replace your relay list with the defaults?</string>
+    <string name="relay_minimum">Keep at least one relay for publishing.</string>
+
+    <string name="settings_faster">Even faster</string>
+    <string name="settings_add_widget">Add to your home screen</string>
+    <string name="settings_add_widget_help">One tap on the widget and you’re writing.</string>
+    <string name="settings_add_tile">Add to Quick Settings</string>
+    <string name="settings_add_tile_help">Swipe down from the top and post from any app.</string>
+    <string name="settings_tile_there">It’s already in Quick Settings</string>
+    <string name="settings_media">Photos and videos</string>
+    <string name="settings_about">About</string>
+    <string name="settings_about_version">Nostr Shot %1$s</string>
+    <string name="settings_about_body">Your draft stays on this phone. Attachments are removed after posting.</string>
+    <string name="settings_source">Source code ↗</string>
+
+    <!-- Widgets and shortcuts -->
+    <string name="widget_description">Write a note or resume a draft. Resize for more space.</string>
+    <string name="shortcut_new_post">New post</string>
+    <string name="shortcut_new_post_long">New post to Nostr</string>
+    <string name="draft_saved">Draft saved</string>
     <string name="widget_short">Write</string>
     <string name="widget_resume">Resume</string>
     <string name="widget_continue">Continue draft</string>
     <string name="widget_review">Review</string>
     <string name="widget_writing">Continue writing</string>
-    <string name="quick_expand">Open full editor</string>
-    <string name="quick_close">Close editor</string>
-    <string name="quick_public">Public</string>
+
+    <!-- Short messages -->
+    <string name="toast_signer_connected">Signer connected</string>
+    <string name="toast_signer_pubkey_failed">Your signer did not say who you are. Nothing was changed.</string>
+    <string name="toast_signer_cancelled">Signer connection cancelled</string>
+    <string name="toast_signer_launch_failed">Unable to launch signer</string>
+    <string name="toast_no_signer_app">No signer app found</string>
+    <string name="toast_copied_npub">Copied</string>
+    <string name="toast_key_removed">Key removed</string>
+    <string name="error_settings_reset">Stored settings were reset because they could not be read</string>
+    <string name="error_storage">Could not update storage. Please try again.</string>
+
+    <!-- Media -->
     <string name="shot_photo">Take photo</string>
     <string name="shot_video">Record video</string>
     <string name="shot_gallery">Choose photo or video</string>
     <string name="shot_caption">Add a caption…</string>
     <string name="shot_preview">Preview attachment</string>
-    <string name="shot_cleaning">Preparing privately…</string>
-    <string name="shot_public">Public on %1$s</string>
-    <string name="quality_title">Default media quality</string>
-    <string name="quality_hint">Applies to new attachments. Location and camera tags are removed in every mode.</string>
+    <string name="shot_cleaning">Removing location and camera tags…</string>
+    <string name="public_with_media">%1$s · %2$s</string>
+    <string name="shot_uploaded">Uploaded, so it may be public</string>
+    <string name="camera_error">Could not capture media. Try selecting it from your gallery.</string>
+    <string name="quality_title">Quality</string>
+    <string name="quality_hint">For new attachments. Location and camera tags are always removed.</string>
     <string name="quality_original">Original</string>
     <string name="quality_adaptive">Adaptive</string>
     <string name="quality_efficient">Efficient</string>
@@ -161,20 +185,17 @@
     <string name="quality_photo_adaptive">Balanced for the feed</string>
     <string name="quality_photo_efficient">Smaller for slow connections</string>
     <string name="quality_fallback">Compression unavailable. Video kept at source quality.</string>
-    <string name="shot_progress">Uploading · %1$d%%</string>
-    <string name="shot_uploaded">Uploaded · file may be public</string>
-    <string name="camera_error">Could not capture media. Try selecting it from your gallery.</string>
-    <string name="blossom_title">Blossom server</string>
+    <string name="blossom_title">Media server</string>
     <string name="blossom_edit">Change</string>
     <string name="blossom_missing">Choose a media server in Settings</string>
-    <string name="blossom_help">Photos and videos go here when you publish. Your note relays stay the same.</string>
+    <string name="blossom_help">Photos and videos leave this phone only when you publish. After that they are public.</string>
     <string name="blossom_url">Server address</string>
     <string name="blossom_bad_url">Enter an HTTPS server without credentials, query or fragment.</string>
     <string name="blossom_public">Public media domain</string>
     <string name="blossom_cdn">Use a separate CDN</string>
     <string name="blossom_cdn_hint">Only if the server returns links on another domain. Leave blank for the same domain.</string>
     <string name="blossom_bad_cdn">Enter an HTTPS domain without a path.</string>
-    <string name="blossom_warning">Only use a server you trust. Uploaded files may remain public even if the note fails.</string>
+    <string name="blossom_warning">Only use a Blossom server you trust. Uploaded files may remain public even if the note fails.</string>
     <string name="blossom_restore">Use default server</string>
     <string name="blossom_save">Save</string>
     <string name="blossom_saved_error">Could not save this server. Try again.</string>

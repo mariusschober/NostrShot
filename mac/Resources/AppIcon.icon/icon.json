@@ -1,0 +1,108 @@
+{
+  "fill" : {
+    "linear-gradient" : [
+      "srgb:0.29020,0.13333,0.72157,1.00000",
+      "srgb:0.04314,0.01961,0.12549,1.00000"
+    ],
+    "orientation" : {
+      "start" : {
+        "x" : 0,
+        "y" : 1
+      },
+      "stop" : {
+        "x" : 0.84999999999999998,
+        "y" : 0.050000000000000003
+      }
+    }
+  },
+  "groups" : [
+    {
+      "blur-material" : null,
+      "layers" : [
+        {
+          "fill-specializations" : [
+            {
+              "value" : "automatic"
+            },
+            {
+              "appearance" : "dark",
+              "value" : {
+                "solid" : "srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ],
+          "glass" : true,
+          "image-name" : "you.svg",
+          "name" : "you"
+        },
+        {
+          "glass" : true,
+          "image-name" : "light1.svg",
+          "name" : "light1"
+        },
+        {
+          "glass" : true,
+          "image-name" : "light2.svg",
+          "name" : "light2"
+        },
+        {
+          "glass" : true,
+          "image-name" : "light3.svg",
+          "name" : "light3"
+        },
+        {
+          "glass" : true,
+          "image-name" : "light4.svg",
+          "name" : "light4"
+        },
+        {
+          "glass" : true,
+          "image-name" : "light5.svg",
+          "name" : "light5"
+        }
+      ],
+      "lighting" : "individual",
+      "shadow" : {
+        "kind" : "none",
+        "opacity" : 0.5
+      },
+      "specular" : true,
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.16
+      }
+    },
+    {
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name" : "glow.png",
+          "name" : "glow",
+          "opacity" : 0.90000000000000002,
+          "position" : {
+            "scale" : 4,
+            "translation-in-points" : [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "shadow" : {
+        "kind" : "none",
+        "opacity" : 0.5
+      },
+      "specular" : false,
+      "translucency" : {
+        "enabled" : false,
+        "value" : 0.5
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : [
+      "macOS",
+      "iOS"
+    ]
+  }
+}

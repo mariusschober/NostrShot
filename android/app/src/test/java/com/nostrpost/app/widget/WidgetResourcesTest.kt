@@ -22,13 +22,16 @@ class WidgetResourcesTest {
     }
 
     @Test
-    fun widgetUsesPreviewLayoutAndFitsOneCell() {
+    fun widgetStartsAsBarAndShrinksToOneCell() {
         val widget = file("src/main/res/xml/widget_quick_post.xml").readText()
-        assertTrue(widget.contains("previewLayout"))
-        assertTrue(widget.contains("targetCellWidth=\"1\""))
+        assertTrue(widget.contains("previewLayout=\"@layout/widget_bar\""))
+        assertTrue(widget.contains("targetCellWidth=\"4\""))
+        // Without these, a widget that someone keeps at one cell would no longer be allowed.
+        assertTrue(widget.contains("minResizeWidth=\"40dp\""))
+        assertTrue(widget.contains("minResizeHeight=\"40dp\""))
         assertTrue(widget.contains("minHeight=\"56dp\""))
         val preview = file("src/main/res/layout/widget_preview.xml").readText()
-        assertTrue(preview.contains("@drawable/ic_shot"))
+        assertTrue(preview.contains("@drawable/ic_shot_lights"))
         assertTrue(preview.contains("@string/cd_new_post"))
         assertTrue(widget.contains("horizontal|vertical"))
     }

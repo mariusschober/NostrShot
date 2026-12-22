@@ -17,27 +17,27 @@ internal object SignerVerification {
         returnedSignature: String?
     ): String? {
         if (!signed.pubkey.equals(expected.pubkey, ignoreCase = true)) {
-            return "Signer returned an event for a different pubkey"
+            return "Your signer app signed as somebody else. Nothing was sent."
         }
         if (signed.createdAt != expected.createdAt) {
-            return "Signer changed the event timestamp"
+            return "Your signer app changed the timestamp of the note. Nothing was sent."
         }
         if (signed.kind != expected.kind) {
-            return "Signer changed the event kind"
+            return "Your signer app changed the type of the note. Nothing was sent."
         }
         if (signed.tags != expected.tags) {
-            return "Signer added or changed tags"
+            return "Your signer app changed the tags of the note. Nothing was sent."
         }
         if (signed.content != expected.content) {
-            return "Signer changed the note content"
+            return "Your signer app changed the text of the note. Nothing was sent."
         }
         if (!returnedSignature.isNullOrBlank() &&
             !signed.sig.equals(returnedSignature, ignoreCase = true)
         ) {
-            return "Signer returned mismatched signatures"
+            return "Your signer app sent two different signatures. Nothing was sent."
         }
         if (!EventVerifier.verify(signed, expected)) {
-            return "Signer returned an invalid event"
+            return "The signature from your signer app isn’t valid. Nothing was sent."
         }
         return null
     }

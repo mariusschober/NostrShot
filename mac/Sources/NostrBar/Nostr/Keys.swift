@@ -83,7 +83,7 @@ enum Keys {
         throw KeyError.derivationFailed
     }
 
-    /// Encodes raw bytes as an `nsec1…` string. Used only in tests and never logged.
+    /// Encodes raw bytes as an `nsec1…` string, for a backup the person asked for. Never logged.
     static func nsec(from privateKey: Data) throws -> String {
         try Bech32.encode(hrp: "nsec", data: Array(privateKey))
     }

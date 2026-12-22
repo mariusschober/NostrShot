@@ -119,7 +119,7 @@ class RelayPublisherTest {
         val result = publisher.publish(event, listOf("wss://down.example.com"), timeoutMs = 1000)
         assertFalse(result.success)
         assertEquals(RelayFailure.Kind.UNREACHABLE, result.failures.single().kind)
-        assertTrue(result.error!!.contains("unreachable", ignoreCase = true))
+        assertTrue(result.error!!.startsWith("Couldn’t reach"))
     }
 
     @Test
@@ -140,7 +140,7 @@ class RelayPublisherTest {
         val result = publisher.publish(event, listOf("wss://slow.example.com"), timeoutMs = 120)
         assertFalse(result.success)
         assertEquals(RelayFailure.Kind.TIMEOUT, result.failures.single().kind)
-        assertTrue(result.error!!.contains("timed out", ignoreCase = true))
+        assertTrue(result.error!!.contains("in time"))
     }
 
     @Test

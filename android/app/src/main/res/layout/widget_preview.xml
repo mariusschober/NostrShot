@@ -4,6 +4,6 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_background"
     android:contentDescription="@string/cd_new_post"
-    android:padding="11dp"
-    android:scaleType="centerInside"
-    android:src="@drawable/ic_shot" />
+    android:padding="12dp"
+    android:scaleType="fitCenter"
+    android:src="@drawable/ic_shot_lights" />

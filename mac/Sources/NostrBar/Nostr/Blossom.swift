@@ -21,7 +21,15 @@ extension UploadedImage {
 }
 
 protocol ImageUploading: Sendable {
-    func upload(_ image: ImageAttachment, file: URL, server: URL, author: String, keys: KeyManager) async throws -> UploadedImage
+    func upload(_ image: ImageAttachment, file: URL, server: URL, author: String, keys: KeyManager,
+                approval: Approval?) async throws -> UploadedImage
+}
+
+extension ImageUploading {
+    func upload(_ image: ImageAttachment, file: URL, server: URL, author: String,
+                keys: KeyManager) async throws -> UploadedImage {
+        try await upload(image, file: file, server: server, author: author, keys: keys, approval: nil)
+    }
 }
 
 enum BlossomError: LocalizedError, Equatable {
@@ -68,7 +76,8 @@ struct BlossomClient: ImageUploading {
         return components.url
     }
 
-    static func uploadAuthorization(sha256: String, server: URL, author: String, keys: KeyManager) async throws -> String {
+    static func uploadAuthorization(sha256: String, server: URL, author: String, keys: KeyManager,
+                                    approval: Approval? = nil) async throws -> String {
         // URL.host() removes the brackets around IPv6. Use the same host
         // representation as serverURL so an IPv6 literal is never a domain tag.
         guard let origin = serverURL(server.absoluteString),
@@ -77,7 +86,8 @@ struct BlossomClient: ImageUploading {
         }
         guard validSHA256(sha256) else { throw BlossomError.invalidImage }
         // BUD-11 server scopes are domain names. IP literals still use short-lived, hash-scoped tokens.
-        let event = try await keys.signBlossomUpload(sha256: sha256, host: isIPAddress(host) ? nil : host, author: author)
+        let event = try await keys.signBlossomUpload(sha256: sha256, host: isIPAddress(host) ? nil : host,
+                                                    author: author, approval: approval)
         let token = Data(NostrEventFactory.eventJSON(event).utf8).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
@@ -85,7 +95,8 @@ struct BlossomClient: ImageUploading {
         return "Nostr \(token)"
     }
 
-    func upload(_ image: ImageAttachment, file: URL, server: URL, author: String, keys: KeyManager) async throws -> UploadedImage {
+    func upload(_ image: ImageAttachment, file: URL, server: URL, author: String, keys: KeyManager,
+                approval: Approval?) async throws -> UploadedImage {
         guard let origin = Self.serverURL(server.absoluteString) else { throw BlossomError.invalidServer }
         guard Self.validImageMetadata(image), file.isFileURL else { throw BlossomError.invalidImage }
         try Task.checkCancellation()
@@ -110,7 +121,8 @@ struct BlossomClient: ImageUploading {
         request.setValue(String(body.count), forHTTPHeaderField: "Content-Length")
         request.setValue(image.sha256, forHTTPHeaderField: "X-SHA-256")
         request.setValue(
-            try await Self.uploadAuthorization(sha256: image.sha256, server: origin, author: author, keys: keys),
+            try await Self.uploadAuthorization(sha256: image.sha256, server: origin, author: author, keys: keys,
+                                               approval: approval),
             forHTTPHeaderField: "Authorization"
         )
 

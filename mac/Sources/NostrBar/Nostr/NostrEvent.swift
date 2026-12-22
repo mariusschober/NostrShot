@@ -18,6 +18,7 @@ enum EventError: LocalizedError, Equatable {
     case authorChanged
     case invalidImageAttachment
     case invalidImageCaption
+    case privateKeyInText
 
     var errorDescription: String? {
         switch self {
@@ -26,6 +27,7 @@ enum EventError: LocalizedError, Equatable {
         case .authorChanged: "The active account changed while publishing."
         case .invalidImageAttachment: "An attachment is missing valid image details."
         case .invalidImageCaption: "The caption contains an unsupported control character."
+        case .privateKeyInText: "This text contains a private key. Nothing was sent."
         }
     }
 }
@@ -121,7 +123,7 @@ enum NostrEventFactory {
     }
 
     /// Verifies that a signed event is internally consistent (id + Schnorr signature).
-    /// Used by tests to validate our own output against BIP-340 semantics.
+    /// Checked after every signature, before anything leaves this Mac.
     static func internallyValid(_ event: NostrEvent) -> Bool {
         guard event.id == computeID(withoutSignature: event) else { return false }
         guard let idBytes = Data(hexString: event.id), idBytes.count == 32,

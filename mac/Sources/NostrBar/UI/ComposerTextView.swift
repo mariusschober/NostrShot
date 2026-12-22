@@ -1,9 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// SwiftUI bridge to the composer's AppKit text view: exact control over
-/// insets and vertical balance, native undo/redo/copy/paste, immediate
-/// first responder.
+/// SwiftUI bridge to the composer's AppKit text view: exact insets, native
+/// undo/redo/copy/paste, immediate first responder.
 struct ComposerTextEditor: NSViewRepresentable {
     var readText: () -> String
     var onEdit: (String) -> Void
@@ -17,6 +16,7 @@ struct ComposerTextEditor: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
+        scrollView.contentView = FirstLineOnTop()
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
@@ -97,11 +97,12 @@ struct ComposerTextEditor: NSViewRepresentable {
         view.isAutomaticDashSubstitutionEnabled = false
         view.isContinuousSpellCheckingEnabled = false
         view.isGrammarCheckingEnabled = false
-        view.font = .systemFont(ofSize: 19)
-        view.insertionPointColor = NSColor(srgbRed: 0.53, green: 0.39, blue: 1, alpha: 1)
-        view.textColor = .labelColor
+        view.font = .systemFont(ofSize: 20)
+        view.insertionPointColor = ShotStyle.caret
+        view.textColor = ShotStyle.ink
         view.drawsBackground = false
-        view.textContainerInset = .zero
+        // The inset counts twice, above and below. `textContainerOrigin` puts all of it above.
+        view.textContainerInset = NSSize(width: 0, height: ComposerGeometry.textTop / 2)
         view.textContainer?.lineFragmentPadding = 4
         view.textContainer?.widthTracksTextView = true
         view.isVerticallyResizable = true
@@ -109,6 +110,16 @@ struct ComposerTextEditor: NSViewRepresentable {
         view.minSize = .zero
         view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         return view
+    }
+}
+
+/// While the pane grows and shrinks, the text is sometimes shorter than its frame for a moment.
+/// AppKit would then push it down and leave it there.
+private final class FirstLineOnTop: NSClipView {
+    override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
+        var bounds = super.constrainBoundsRect(proposed)
+        bounds.origin.y = max(bounds.origin.y, 0)
+        return bounds
     }
 }
 
@@ -132,10 +143,14 @@ final class Coordinator: NSObject, NSTextViewDelegate {
 }
 
 /// NSTextView that reports changes, tracks its scroll view's width, and draws
-/// its own placeholder so it stays aligned with dynamically centered text.
+/// its own placeholder exactly where the first letter will appear.
 final class ComposerTextView: NSTextView {
     var onTextChange: ((String) -> Void)?
-    var placeholder = "What's on your mind?"
+    var placeholder = "What’s on your mind?"
+
+    override var textContainerOrigin: NSPoint {
+        NSPoint(x: super.textContainerOrigin.x, y: ComposerGeometry.textTop)
+    }
 
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(paste(_:)), isEditable, ImageIntake.canRead(.general) { return true }
@@ -188,21 +203,17 @@ final class ComposerTextView: NSTextView {
         needsDisplay = true
     }
 
-    override var textContainerInset: NSSize {
-        didSet { needsDisplay = true }
-    }
-
     override func draw(_ dirtyRect: NSRect) {
         // A blinking insertion point does not change glyph metrics.
         if needsMeasurement || enclosingScrollView?.contentSize != measuredViewport {
-            trackScrollViewWidth()
-            recenterIfNeeded()
+            fillScrollView()
+            measure()
         }
         super.draw(dirtyRect)
         guard string.isEmpty else { return }
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: font ?? NSFont.systemFont(ofSize: 19),
-            .foregroundColor: NSColor.secondaryLabelColor,
+            .font: font ?? NSFont.systemFont(ofSize: 20),
+            .foregroundColor: ShotStyle.ink.withAlphaComponent(0.45),
         ]
         let origin = NSPoint(
             x: textContainerOrigin.x + (textContainer?.lineFragmentPadding ?? 0),
@@ -211,17 +222,25 @@ final class ComposerTextView: NSTextView {
         (placeholder as NSString).draw(at: origin, withAttributes: attributes)
     }
 
+    /// The pane is usually hidden when the Mac turns dark. Nothing else would repaint a waiting draft.
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         if frame.size != newSize { needsMeasurement = true }
         super.setFrameSize(newSize)
-        trackScrollViewWidth()
-        recenterIfNeeded()
+        fillScrollView()
+        measure()
     }
 
-    private func trackScrollViewWidth() {
-        if let scrollView = enclosingScrollView, frame.width != scrollView.contentSize.width {
-            frame.size.width = scrollView.contentSize.width
-        }
+    /// As wide as the scroll view and never shorter, so the first line stays at the top.
+    private func fillScrollView() {
+        guard let visible = enclosingScrollView?.contentSize else { return }
+        minSize.height = visible.height
+        let size = NSSize(width: visible.width, height: max(frame.height, visible.height))
+        if frame.size != size { super.setFrameSize(size) }
     }
 
     private var needsMeasurement = true
@@ -248,8 +267,8 @@ final class ComposerTextView: NSTextView {
         }
     }
 
-    /// Vertically balances short text inside the visible area.
-    func recenterIfNeeded() {
+    /// Tells the panel how tall the text is.
+    private func measure() {
         guard let scrollView = enclosingScrollView,
               scrollView.contentSize.height > 0,
               let layoutManager,
@@ -257,13 +276,7 @@ final class ComposerTextView: NSTextView {
         else { return }
         measuredViewport = scrollView.contentSize
         needsMeasurement = false
-        let visible = measuredViewport.height
-        let content = layoutManager.usedRect(for: container).height
-        requestFit(content)
-        let inset = max(0, (visible - content - 2) / 2)
-        if textContainerInset.height != inset {
-            textContainerInset = NSSize(width: 0, height: inset)
-        }
+        requestFit(layoutManager.usedRect(for: container).height)
     }
 
     override var acceptsFirstResponder: Bool { true }

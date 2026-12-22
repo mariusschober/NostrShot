@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.Shader
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.RemoteViews
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import com.nostrpost.app.MainActivity
@@ -40,20 +41,21 @@ class ResponsiveWidgetTest {
             assertEquals("New Nostr post", view.contentDescription)
             if (width > 100) {
                 val text = view.findViewById<TextView>(R.id.prompt)
-                assertEquals(if (width < 200) "Write" else "What's on your mind?", text.text.toString())
+                assertEquals(if (width < 200) "Write" else "What’s on your mind?", text.text.toString())
             }
             if (height > 100) assertEquals("Write", view.findViewById<TextView>(R.id.widget_action).text.toString())
         }
     }
 
     @Test fun measuredWidgetLayouts() {
-        val bitmap = Bitmap.createBitmap(720, 780, Bitmap.Config.ARGB_8888)
+        val bitmap = Bitmap.createBitmap(720, 940, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.drawPaint(Paint().apply {
             shader = LinearGradient(0f,0f,720f,780f,0xffd0d5ff.toInt(),0xff7579a9.toInt(),Shader.TileMode.CLAMP)
         })
-        fun draw(x: Int, y: Int, w: Int, h: Int, draft: Boolean = false) {
-            val view = receiver.views(app, w, h, draft).apply(app, FrameLayout(app))
+        fun draw(x: Int, y: Int, w: Int, h: Int, draft: Boolean = false,
+                 views: RemoteViews = receiver.views(app, w, h, draft)) {
+            val view = views.apply(app, FrameLayout(app))
             fun exact(dp: Int) = View.MeasureSpec.makeMeasureSpec(dp*2, View.MeasureSpec.EXACTLY)
             view.measure(exact(w), exact(h))
             view.layout(0, 0, w*2, h*2)
@@ -69,6 +71,8 @@ class ResponsiveWidgetTest {
         draw(110, 24, 154, 68)
         draw(24, 113, 312, 68)
         draw(24, 202, 312, 156, true)
+        draw(24, 379, 68, 68, views = PhotoWidget().views(app))
+        draw(110, 379, 68, 68, views = VideoWidget().views(app))
         System.getenv("NOSTR_SCREENSHOTS")?.let { dir ->
             java.io.File(dir, "Nostr-Shot-widgets.png").outputStream().use {
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)

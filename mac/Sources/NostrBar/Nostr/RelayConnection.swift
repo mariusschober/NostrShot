@@ -60,6 +60,9 @@ actor RelayConnection {
     private var openingTimeout: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var reconnectAttempt = 0
+    /// A resting connection stays closed until something needs it.
+    private var resting = false
+    private var lastHeard = ContinuousClock.now
     private var pending: [String: PendingPublish] = [:]
 
     nonisolated var state: RelayState { availability.withLock { $0.state } }
@@ -109,6 +112,30 @@ actor RelayConnection {
         reconnectTask?.cancel()
         reconnectTask = nil
         teardown()
+    }
+
+    /// Closes the socket once no note is waiting for an answer, and leaves it closed.
+    func rest() {
+        resting = true
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        closeIfDone()
+    }
+
+    /// Opens the socket, or checks one that is still open. Leaves an opening in progress alone.
+    func wake() {
+        guard !isRetired else { return }
+        resting = false
+        reconnectAttempt = 0
+        switch state {
+        case .disconnected: connect()
+        case .connected: if lastHeard.duration(to: .now) > .seconds(15) { startProbe() }
+        case .connecting: break
+        }
+    }
+
+    private func closeIfDone() {
+        if resting, pending.isEmpty { teardown() }
     }
 
     /// Probe an apparently healthy socket after wake or a network path change.
@@ -192,6 +219,7 @@ actor RelayConnection {
         }
         waiter.timeout.cancel()
         waiter.continuation.resume(returning: .unreachable)
+        closeIfDone()
     }
 
     private func finish(_ eventID: String, _ result: PublishResult) {
@@ -218,6 +246,7 @@ actor RelayConnection {
         openingTimeout?.cancel()
         openingTimeout = nil
         reconnectAttempt = 0
+        lastHeard = .now
         setState(.connected)
         startReceiving(from: transport, generation: generation)
         startKeepalive()
@@ -231,18 +260,23 @@ actor RelayConnection {
 
     private func handleClose(_ generation: UUID, retryImmediately: Bool = false) {
         guard self.generation == generation else { return }
-        teardown()
+        // A relay that never opened has not seen the waiting notes, so they can
+        // still use the next attempt. After sending, only the person may retry.
+        let neverOpened = state == .connecting && !pending.isEmpty
+        teardown(keepingPending: neverOpened)
         guard !isRetired else { return }
 
         if retryImmediately {
             connect()
             return
         }
+        guard !resting || neverOpened else { return }
 
-        let seconds = min(1 << min(reconnectAttempt, 6), 60)
+        let attempt = min(reconnectAttempt, 6)
         reconnectAttempt = min(reconnectAttempt + 1, 6)
+        let delay: Duration = neverOpened ? .milliseconds(min(400 << attempt, 4000)) : .seconds(min(1 << attempt, 60))
         reconnectTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(seconds))
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             await self?.connectAfterBackoff()
         }
@@ -253,7 +287,7 @@ actor RelayConnection {
         connect()
     }
 
-    private func teardown() {
+    private func teardown(keepingPending: Bool = false) {
         generation = nil
         openingTimeout?.cancel()
         openingTimeout = nil
@@ -266,7 +300,9 @@ actor RelayConnection {
         probeID = nil
         transport?.cancel()
         transport = nil
-        for eventID in pending.keys { finish(eventID, .unreachable) }
+        if !keepingPending {
+            for eventID in pending.keys { finish(eventID, .unreachable) }
+        }
         setState(.disconnected)
     }
 
@@ -287,9 +323,11 @@ actor RelayConnection {
 
     private func handleMessage(_ data: Data, generation: UUID) -> Bool {
         guard self.generation == generation, !isRetired else { return false }
+        lastHeard = .now
         switch RelayMessage.parse(data) {
         case .ok(let eventID, let accepted, let message):
             finish(eventID, accepted ? .accepted(message) : .rejected(message))
+            closeIfDone()
         case .notice:
             log.debug("Received relay NOTICE")
         default:
@@ -327,7 +365,7 @@ actor RelayConnection {
         probeTask?.cancel()
         probeTask = nil
         probeID = nil
-        if !responded { handleClose(generation, retryImmediately: true) }
+        if responded { lastHeard = .now } else { handleClose(generation, retryImmediately: true) }
     }
 }
 

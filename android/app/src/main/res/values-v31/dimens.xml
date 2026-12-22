@@ -1,0 +1,4 @@
+<resources>
+    <!-- The corner that the launcher gives every widget. -->
+    <dimen name="widget_radius">@android:dimen/system_app_widget_background_radius</dimen>
+</resources>

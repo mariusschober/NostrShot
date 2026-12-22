@@ -166,7 +166,7 @@ class ComposerUiTest {
             }
         }
         capture("settings")
-        ui.onNodeWithText("Remove").performScrollTo().assertIsNotEnabled()
+        ui.onNodeWithContentDescription("Remove relay.example.com").performScrollTo().assertIsNotEnabled()
         ui.onNodeWithText("hidden", substring = true).assertDoesNotExist()
         ui.onNodeWithText("Reset defaults").performScrollTo().performClick()
         ui.onNodeWithText("Cancel").performClick()

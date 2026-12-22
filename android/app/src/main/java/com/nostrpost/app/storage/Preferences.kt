@@ -39,7 +39,8 @@ internal fun identityPreferenceKeys(): Set<DataStorePreferences.Key<*>> = setOf(
     Preferences.KEY_SIGNER_MODE,
     Preferences.KEY_SIGNER_PACKAGE,
     Preferences.KEY_IS_SETUP,
-    Preferences.KEY_KEY_PROTECTION
+    Preferences.KEY_KEY_PROTECTION,
+    Preferences.KEY_ASKS
 )
 
 /** Removes only identity keys; draft and relays stay untouched. */
@@ -67,20 +68,22 @@ class Preferences(private val context: Context) {
         val KEY_SIGNER_PACKAGE = stringPreferencesKey("signer_package")
         val KEY_RELAYS = stringPreferencesKey("relays_json") // JSON array string
         val KEY_KEY_PROTECTION = stringPreferencesKey("key_protection") // StrongBox, Hardware, Software
+        val KEY_ASKS = booleanPreferencesKey("asks_before_posting")
         val KEY_NPUB = stringPreferencesKey("npub_cache")
         val KEY_PENDING_SHARE = stringPreferencesKey("pending_share")
     }
 
     internal data class LaunchState(
         val draft: String, val pendingShare: String, val setup: Boolean,
-        val pubkey: String?, val relays: List<String>, val blossom: BlossomServer?
+        val pubkey: String?, val relays: List<String>, val blossom: BlossomServer?, val asks: Boolean
     )
 
     // Read one coherent snapshot rather than subscribing to DataStore for each key.
     internal suspend fun launchState(): LaunchState {
         val prefs = context.dataStore.data.recoverWithEmpty().first()
         return LaunchState(prefs[KEY_DRAFT].orEmpty(), prefs[KEY_PENDING_SHARE].orEmpty(),
-            prefs[KEY_IS_SETUP] == true, prefs[KEY_PUBKEY], readRelays(prefs), readServer(prefs))
+            prefs[KEY_IS_SETUP] == true, prefs[KEY_PUBKEY], readRelays(prefs), readServer(prefs),
+            prefs[KEY_ASKS] == true)
     }
 
     private fun readServer(prefs: DataStorePreferences): BlossomServer? =
@@ -108,6 +111,8 @@ class Preferences(private val context: Context) {
     val pubkeyFlow: Flow<String?> = context.dataStore.data.recoverWithEmpty().map { it[KEY_PUBKEY] }
     val signerPackageFlow: Flow<String?> = context.dataStore.data.recoverWithEmpty().map { it[KEY_SIGNER_PACKAGE] }
     val keyProtectionFlow: Flow<String?> = context.dataStore.data.recoverWithEmpty().map { it[KEY_KEY_PROTECTION] }
+    /** Whether each post is confirmed with the screen lock. Belongs to the local identity. */
+    val asksFlow: Flow<Boolean> = context.dataStore.data.recoverWithEmpty().map { it[KEY_ASKS] ?: false }
     val pendingShareFlow: Flow<String?> = context.dataStore.data.recoverWithEmpty().map { it[KEY_PENDING_SHARE] }
 
     val relaysFlow: Flow<List<String>> = context.dataStore.data.recoverWithEmpty().map(::readRelays)
@@ -146,6 +151,10 @@ class Preferences(private val context: Context) {
             if (protection != null) prefs[KEY_KEY_PROTECTION] = protection
             prefs[KEY_IS_SETUP] = true
         }
+    }
+
+    suspend fun setAsks(value: Boolean) {
+        context.dataStore.edit { it[KEY_ASKS] = value }
     }
 
     suspend fun updateRelays(update: (List<String>) -> List<String>) {

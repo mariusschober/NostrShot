@@ -40,8 +40,17 @@ internal object RelayMessageParser {
             expect("]")
             skipWhitespace()
             require(index == text.length)
-            return Ok(id, accepted, reason.take(240))
+            return Ok(id, accepted, line(reason))
         }
+
+        /**
+         * A relay can write anything here and the app shows it to the person. So it becomes one
+         * short line, without the invisible characters that change how the text around it reads.
+         */
+        private fun line(text: String): String = text
+            .map { if (it.isWhitespace() || it.isISOControl()) ' ' else it }
+            .filter { Character.getType(it) != Character.FORMAT.toInt() }
+            .joinToString("").split(' ').filter { it.isNotEmpty() }.joinToString(" ").take(120)
 
         private fun readString(): String {
             expect("\"")

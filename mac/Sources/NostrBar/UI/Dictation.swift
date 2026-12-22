@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import Foundation
 @preconcurrency import Speech
@@ -9,6 +10,8 @@ final class DictationController {
         case partial(String)
         case final(String)
         case interrupted(String)
+        /// How loud the voice is right now, from 0 to 1.
+        case level(Float)
     }
 
     struct Backend {
@@ -22,10 +25,13 @@ final class DictationController {
     private var endCapture: (() -> Void)?
     private(set) var transcript = ""
     var isListening: Bool { endCapture != nil }
+    /// True while macOS asks for the microphone or speech recognition.
+    var isAsking: Bool { session != nil && endCapture == nil }
 
     var onUpdate: ((String) -> Void)?
     var onUnavailable: ((String) -> Void)?
     var onFinished: (() -> Void)?
+    var onLevel: ((Float) -> Void)?
 
     init(backend: Backend? = nil) {
         self.backend = backend ?? Backend(
@@ -102,6 +108,8 @@ final class DictationController {
             onFinished?()
         case .interrupted(let message):
             fail(message, session: id)
+        case .level(let level):
+            onLevel?(level)
         }
     }
 
@@ -162,6 +170,8 @@ final class DictationController {
         }
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { @Sendable buffer, _ in
             request.append(buffer)
+            let level = loudness(of: buffer)
+            DispatchQueue.main.async { receive(.level(level)) }
         }
 
         let observer = NotificationCenter.default.addObserver(
@@ -192,6 +202,14 @@ final class DictationController {
             request.endAudio()
             task.cancel()
         }
+    }
+
+    /// Maps the usual range of speech, about -50 to -12 dB, onto 0 to 1.
+    private nonisolated static func loudness(of buffer: AVAudioPCMBuffer) -> Float {
+        guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
+        var mean: Float = 0
+        vDSP_rmsqv(samples, buffer.stride, &mean, vDSP_Length(buffer.frameLength))
+        return min(max((20 * log10(max(mean, 1e-6)) + 50) / 38, 0), 1)
     }
 
     private static func requestSpeechPermission() async -> Bool {

@@ -14,6 +14,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -22,7 +25,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -39,6 +41,9 @@ import com.nostrpost.app.composer.ComposerScreen
 import com.nostrpost.app.composer.ComposerViewModel
 import com.nostrpost.app.nostr.RelayPublisher
 import com.nostrpost.app.security.AndroidKeystoreSecretStore
+import com.nostrpost.app.security.DeviceOwner
+import com.nostrpost.app.security.SecretClip
+import com.nostrpost.app.settings.BackupScreen
 import com.nostrpost.app.settings.ConfirmIdentityScreen
 import com.nostrpost.app.settings.CreateIdentityScreen
 import com.nostrpost.app.settings.ImportScreen
@@ -50,7 +55,11 @@ import com.nostrpost.app.signing.SignerRepository
 import com.nostrpost.app.storage.Preferences
 import com.nostrpost.app.ui.NostrShotTheme
 import com.nostrpost.app.ui.SecureWindow
+import com.nostrpost.app.ui.page
 import kotlinx.coroutines.launch
+
+/** How long a tap through another app's window keeps blocking Publish. */
+private const val COVERED_MS = 500L
 
 class MainActivity : ComponentActivity() {
 
@@ -66,11 +75,14 @@ class MainActivity : ComponentActivity() {
     private lateinit var signerRepo: SignerRepository
     private lateinit var viewModel: ComposerViewModel
 
-    // For get_public_key
+    /** The signer that was asked who the person is. Only its answer counts. */
+    private var askedSigner: String? = null
     private val getPubKeyLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val asked = askedSigner
+        askedSigner = null
         lifecycleScope.launch {
-            if (result.resultCode == RESULT_OK) {
-                val pair = withContext(Dispatchers.IO) { signerRepo.parseGetPublicKeyResult(result.data) }
+            if (result.resultCode == RESULT_OK && asked != null) {
+                val pair = withContext(Dispatchers.IO) { signerRepo.parseGetPublicKeyResult(result.data, asked) }
                 if (pair != null) {
                     try {
                         signerRepo.storeNip55Identity(pair.first, pair.second)
@@ -86,6 +98,91 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this@MainActivity, getString(R.string.toast_signer_cancelled), Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private fun connectSigner(signer: String) {
+        askedSigner = signer
+        try {
+            getPubKeyLauncher.launch(Nip55.createGetPublicKeyIntent(signer, Nip55.permissions()))
+        } catch (_: Exception) {
+            askedSigner = null
+            Toast.makeText(this, R.string.toast_no_signer_app, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** What the phone's screen lock is asked to confirm. */
+    private enum class Ask(val title: Int) {
+        PUBLISH(R.string.owner_post), BACKUP(R.string.owner_backup),
+        ASKS_ON(R.string.owner_change), ASKS_OFF(R.string.owner_change)
+    }
+    private var asked: Ask? = null
+    private val ownerLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val ask = asked
+        asked = null
+        if (ask != null) onOwnerAnswer(ask, result.resultCode == RESULT_OK)
+    }
+
+    private fun askOwner(ask: Ask) {
+        val question = DeviceOwner.question(this, getString(ask.title), getString(R.string.owner_reason))
+        // A phone without a screen lock has nobody to ask. Its owner chose that.
+        if (question == null) return onOwnerAnswer(ask, true)
+        asked = ask
+        try {
+            ownerLauncher.launch(question)
+        } catch (_: Exception) {
+            asked = null
+            onOwnerAnswer(ask, false)
+        }
+    }
+
+    private fun onOwnerAnswer(ask: Ask, isOwner: Boolean) {
+        when (ask) {
+            Ask.PUBLISH -> viewModel.onOwnerAnswer(isOwner)
+            Ask.BACKUP -> if (isOwner) lifecycleScope.launch {
+                try {
+                    backupKey = signerRepo.backup()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    Toast.makeText(this@MainActivity, R.string.backup_failed, Toast.LENGTH_LONG).show()
+                }
+            }
+            Ask.ASKS_ON, Ask.ASKS_OFF -> if (isOwner) changeSettings { prefs.setAsks(ask == Ask.ASKS_ON) }
+        }
+    }
+
+    /** The private key while its owner looks at it. Never saved, and gone when the app is left. */
+    private var backupKey by mutableStateOf<String?>(null)
+
+    override fun onStop() {
+        super.onStop()
+        backupKey = null
+    }
+
+    private var coveredAt = -COVERED_MS
+
+    /** A window of another app can hide what is really being tapped, so no key screen reacts through one. */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.flags and MotionEvent.FLAG_WINDOW_IS_OBSCURED != 0) {
+            coveredAt = SystemClock.uptimeMillis()
+            if (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0) {
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) mayPublish()
+                return true
+            }
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    /** False, with a word on why, when the last tap came through another app's window. */
+    private fun mayPublish(): Boolean {
+        if (SystemClock.uptimeMillis() - coveredAt > COVERED_MS) return true
+        Toast.makeText(this, R.string.covered, Toast.LENGTH_LONG).show()
+        return false
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) SecretClip.clearIfDue(this)
     }
 
     private val signEventLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -146,6 +243,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         pendingCamera = savedInstanceState?.getString("pendingCamera")?.let { File(captures, it) }
+        askedSigner = savedInstanceState?.getString("askedSigner")
+        asked = savedInstanceState?.getString("asked")?.let { name -> Ask.entries.find { it.name == name } }
         val app = applicationContext
         prefs = Preferences(app)
         secretStore = AndroidKeystoreSecretStore(app)
@@ -182,6 +281,7 @@ class MainActivity : ComponentActivity() {
                                 Toast.makeText(this@MainActivity, R.string.toast_signer_launch_failed, Toast.LENGTH_LONG).show()
                             }
                         }
+                        com.nostrpost.app.composer.ComposerEffect.AskOwner -> askOwner(Ask.PUBLISH)
                         com.nostrpost.app.composer.ComposerEffect.CloseApp -> finishAndRemoveTask()
                     }
                 }
@@ -206,6 +306,8 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("pendingCamera", pendingCamera?.name)
         outState.putBoolean("quickEditor", quick != null)
+        outState.putString("askedSigner", askedSigner)
+        outState.putString("asked", asked?.name)
         super.onSaveInstanceState(outState)
     }
 
@@ -215,7 +317,7 @@ class MainActivity : ComponentActivity() {
             showFullEditor()
             return
         }
-        val editor = QuickEditor(this, viewModel, ::showFullEditor, ::openMedia)
+        val editor = QuickEditor(this, viewModel, ::showFullEditor, ::openMedia, ::mayPublish)
         quick = editor
         quickBack.isEnabled = true
         quickJob = lifecycleScope.launch {
@@ -253,24 +355,6 @@ class MainActivity : ComponentActivity() {
         if (intent.isQuickEntry()) showQuickEditor()
         else if (quick != null) showFullEditor()
         startCapture(intent)
-    }
-
-    /**
-     * Clears the clipboard only when it still contains the imported secret (never unrelated
-     * clipboard content).
-     */
-    private fun clearClipboardIfMatches(imported: String) {
-        try {
-            val clipboard = getSystemService(android.content.ClipboardManager::class.java) ?: return
-            val clip = clipboard.primaryClip ?: return
-            if (clip.itemCount == 0) return
-            val current = clip.getItemAt(0).text?.toString() ?: return
-            if (current.trim() == imported.trim()) {
-                clipboard.clearPrimaryClip()
-            }
-        } catch (_: Exception) {
-            // Clipboard access is best-effort; never fail the import because of it.
-        }
     }
 
     private fun handleShareIntent(intent: Intent?) {
@@ -314,14 +398,10 @@ class MainActivity : ComponentActivity() {
             val secret = pendingImport?.secret
             onDispose { secret?.fill(0) }
         }
-        var signerAvailable by remember { mutableStateOf(false) }
-        var signerLabels by remember { mutableStateOf(emptyList<String>()) }
+        var signers by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
         val context = LocalContext.current
         val lifecycleOwner = LocalLifecycleOwner.current
         val msgSettingsReset = stringResource(R.string.error_settings_reset)
-        val msgNoSignerApp = stringResource(R.string.toast_no_signer_app)
-        val msgKeyImported = stringResource(R.string.toast_key_imported)
-        val msgIdentityCreated = stringResource(R.string.toast_identity_created)
         val msgCopiedNpub = stringResource(R.string.toast_copied_npub)
         val msgKeyRemoved = stringResource(R.string.toast_key_removed)
 
@@ -330,12 +410,9 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(lifecycleOwner, composeState.loaded, composeState.isSetup) {
             if (!composeState.loaded || composeState.isSetup) return@LaunchedEffect
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                val state = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val packages = Nip55.getSignerPackages(context)
-                    Pair(packages.isNotEmpty(), packages.map { Nip55.getSignerLabel(context, it) })
+                signers = withContext(Dispatchers.IO) {
+                    Nip55.getSignerPackages(context).map { it to Nip55.getSignerLabel(context, it) }
                 }
-                signerAvailable = state.first
-                signerLabels = state.second
             }
         }
 
@@ -372,25 +449,18 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        val backup = backupKey
+        BackHandler(backup != null) { backupKey = null }
+
         when {
-            !composeState.loaded -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
-            }
+            // The draft is there within a few frames. A spinner would only flash.
+            !composeState.loaded -> Box(Modifier.fillMaxSize().page())
+            backup != null && composeState.isSetup -> BackupScreen(backup, onDone = { backupKey = null })
             route == AppRoute.SETUP -> {
                 SetupScreen(
-                    hasSigner = signerAvailable,
-                    signerLabels = signerLabels,
-                    onConnectSigner = {
-                        val perms = Nip55.permissionsForKind1()
-                        val intent = Nip55.createGetPublicKeyIntent(perms)
-                        try {
-                            getPubKeyLauncher.launch(intent)
-                        } catch (e: Exception) {
-                            Toast.makeText(context, msgNoSignerApp, Toast.LENGTH_SHORT).show()
-                        }
-                    },
+                    hasSigner = signers.isNotEmpty(),
+                    signerLabels = signers.map { it.second },
+                    onConnectSigner = { connectSigner(signers[it].first) },
                     onUseLocal = { importError = null; nav = AppRoute.IMPORT },
                     onCreateNew = { nav = AppRoute.CREATE },
                     onInstallAmber = {
@@ -441,8 +511,7 @@ class MainActivity : ComponentActivity() {
                                     withContext(kotlinx.coroutines.NonCancellable) {
                                         signerRepo.storeLocalIdentity(copy, pending.pubkeyHex)
                                     }
-                                    pendingImportRaw?.let { clearClipboardIfMatches(it) }
-                                    Toast.makeText(context, msgKeyImported, Toast.LENGTH_SHORT).show()
+                                    pendingImportRaw?.let { SecretClip.clear(context, it) }
                                     nav = AppRoute.COMPOSER
                                 } catch (e: Exception) {
                                     importError = e.message ?: "Import failed"
@@ -470,10 +539,7 @@ class MainActivity : ComponentActivity() {
                     onStore = { secret, pubkeyHex ->
                         signerRepo.storeLocalIdentity(secret, pubkeyHex)
                     },
-                    onCreated = {
-                        Toast.makeText(context, msgIdentityCreated, Toast.LENGTH_SHORT).show()
-                        nav = AppRoute.COMPOSER
-                    },
+                    onCreated = { nav = AppRoute.COMPOSER },
                     onError = { message ->
                         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
                         nav = AppRoute.SETUP
@@ -504,6 +570,10 @@ class MainActivity : ComponentActivity() {
                 }
 
                 SettingsScreen(
+                    asks = composeState.asks,
+                    canAsk = DeviceOwner.canAsk(context),
+                    onAsks = { askOwner(if (it) Ask.ASKS_ON else Ask.ASKS_OFF) },
+                    onBackup = { askOwner(Ask.BACKUP) },
                     blossom = composeState.blossom,
                     onSaveBlossom = prefs::setBlossom,
                     defaultQuality = composeState.defaultQuality,
@@ -516,7 +586,8 @@ class MainActivity : ComponentActivity() {
                     onCopyNpub = { npub ->
                         getSystemService(android.content.ClipboardManager::class.java)
                             ?.setPrimaryClip(android.content.ClipData.newPlainText("npub", npub))
-                        Toast.makeText(context, msgCopiedNpub, Toast.LENGTH_SHORT).show()
+                        // Android 13 and later confirm a copy themselves.
+                        if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(context, msgCopiedNpub, Toast.LENGTH_SHORT).show()
                     },
                     onChangeSigner = {
                         viewModel.removeMedia()
@@ -554,13 +625,15 @@ class MainActivity : ComponentActivity() {
                     onQuality = viewModel::selectQuality,
                     onRemoveMedia = viewModel::removeMedia,
                     onContentChange = { viewModel.onContentChange(it) },
-                    onPublish = { viewModel.onPublishClicked() },
-                    onBackup = viewModel::onBackupClicked,
+                    onPublish = { if (mayPublish()) viewModel.onPublishClicked() },
+                    onBackup = { if (mayPublish()) viewModel.onBackupClicked() },
+                    onRemoveKey = viewModel::removeKey,
                     onSettingsClick = { nav = AppRoute.SETTINGS },
-                    onRetry = { viewModel.onRetry() },
+                    onRetry = { if (mayPublish()) viewModel.onRetry() },
                     onDismissError = { viewModel.dismissError() },
                     onOpenSettingsFromError = { nav = AppRoute.SETTINGS },
-                    onDone = { viewModel.onDoneAfterPublish() }
+                    onDone = { viewModel.onDoneAfterPublish() },
+                    onCancelUpload = viewModel::cancelUpload
                 )
             }
         }

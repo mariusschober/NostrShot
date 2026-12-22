@@ -3,19 +3,20 @@ import KeyboardShortcuts
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let smoke = NostrBarApp.smoke
+    let smoke = NostrBarApp.smoke
     lazy var services: AppServices = {
-        guard smoke else { return AppServices() }
-        return AppServices(preferences: Preferences(defaults: UserDefaults(suiteName: "NostrBar.Smoke")!), file: nil)
+        smoke ? Simulation.services() : AppServices()
     }()
 
-    private lazy var composer = ComposerController(services: services)
-    private lazy var menuBar = MenuBarController(services: services)
-    private lazy var settingsWindow = SettingsWindowController(services: services)
+    lazy var composer = ComposerController(services: services)
+    lazy var menuBar = MenuBarController(services: services)
+    lazy var settingsWindow = SettingsWindowController(services: services)
     private var setupWindow: SetupWindowController?
+    let shot = Shot()
+    lazy var receipt = Receipt(services: services)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        EditingMenu.install()
+        EditingMenu.install(settings: #selector(settingsRequested), target: self)
         DispatchQueue.main.async { [weak self] in self?.composer.prepareEditor() }
         // Exercise the packaged UI without loading an identity or connecting to relays.
         if smoke {
@@ -25,13 +26,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 freopen(output.appendingPathComponent("check.log").path, "w", stdout)
                 setbuf(stdout, nil)
             }
-            Task { await checkSettings() }
+            Task {
+                #if DEBUG
+                if CommandLine.arguments.contains("--gallery") { await showGallery() }
+                #endif
+                await runChecks()
+            }
             return
         }
         menuBar.install()
         menuBar.onReviewUpload = { [weak self] in self?.reviewUpload($0) }
         menuBar.onReview = { [weak self] in self?.review($0) }
-        services.openSettings = { [weak self] in self?.openSettings() }
+        services.openSettings = { [weak self] in self?.openSettings($0) }
+        services.onFlight = { [weak self] in self?.launch($0) }
+        receipt.onReview = { [weak self] in self?.review($0) }
         services.onStatusChanged = { [weak self] in self?.menuBar.refreshIcon() }
         menuBar.refreshIcon()
         menuBar.onNewPost = { [weak self] in self?.newPostRequested() }
@@ -50,9 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.dictationRequested()
         }
 
-        composer.onNeedsSetup = { [weak self] in
-            self?.showSetup(mode: .initial)
-        }
+        composer.onNeedsSetup = { [weak self] in self?.showSetup() }
 
         services.networkMonitor.onBecameSatisfied = { [weak self] in
             guard let self else { return }
@@ -74,12 +80,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        services.relayPool.onAllRelaysDown = { [weak self] allDown in
-            Task { @MainActor in
-                self?.menuBar.setRelayHealth(allDown: allDown)
-            }
-        }
-
         // Development hook: NOSTRBAR_DEBUG_COMPOSER=1 opens the composer at launch.
         if ProcessInfo.processInfo.environment["NOSTRBAR_DEBUG_COMPOSER"] == "1" {
             composer.showOrFocus()
@@ -89,224 +89,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             await services.reloadAccount()
             menuBar.refreshIcon()
-            if services.account == .missing { showSetup(mode: .initial) }
-            else if services.account.publicKey == nil { openSettings() }
+            if services.account == .missing { showSetup() }
+            else if services.account.publicKey == nil { openSettings(.you) }
         }
-    }
-
-    private func checkSettings() async {
-        func recorderCount(_ view: NSView) -> Int {
-            if view is KeyboardShortcuts.RecorderCocoa { return 1 }
-            return view.subviews.reduce(0) { $0 + recorderCount($1) }
-        }
-        // A test instance must never read the owner's Keychain or publish.
-        services.account = .missing
-        settingsWindow.window.ignoresMouseEvents = true
-        let menu = NSMenu()
-        menuBar.menuWillOpen(menu)
-        guard menu.item(withTitle: "Copy Last Note Link")?.isEnabled == false,
-              let settings = menu.item(withTitle: "Settings…"), let action = settings.action else { exit(EXIT_FAILURE) }
-        menuBar.onSettings = { [weak self] in self?.openSettings() }
-        for run in 1...2 {
-            guard NSApp.sendAction(action, to: settings.target, from: settings) else { exit(EXIT_FAILURE) }
-            try? await Task.sleep(for: .milliseconds(500))
-            let window = settingsWindow.window
-            guard window.isVisible, let content = window.contentView,
-                  recorderCount(content) == 3 else { exit(EXIT_FAILURE) }
-            if run == 1 { snapshot(content, name: "Settings") }
-            window.close()
-        }
-
-        guard !composer.isVisible, composer.editor != nil, composer.editor?.window?.isKeyWindow == false
-            else { print("Hidden editor preparation failed"); exit(EXIT_FAILURE) }
-        print("Passed: Prepared editor without showing or activating the panel")
-        // Use the ordinary empty editor without enabling a production identity.
-        services.account = .ready(npub: "sample", hex: "")
-        var times = [Double]()
-        for attempt in 0...5 {
-            let start = ProcessInfo.processInfo.systemUptime
-            newPostRequested()
-            while !(NSApp.keyWindow?.firstResponder is ComposerTextView) &&
-                    ProcessInfo.processInfo.systemUptime - start < 1 {
-                try? await Task.sleep(for: .milliseconds(1))
-            }
-            guard let editor = NSApp.keyWindow?.firstResponder as? ComposerTextView, editor.isEditable,
-                  let content = editor.window?.contentView else { exit(EXIT_FAILURE) }
-            times.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
-            if attempt == 5 {
-                try? await Task.sleep(for: .milliseconds(160))
-                guard composer.isVisible else { exit(EXIT_FAILURE) }
-                snapshot(content, name: "Composer")
-                await checkEditing(editor)
-                await checkImages()
-            }
-            composer.hide()
-        }
-        newPostRequested()
-        guard let editor = composer.editor else { exit(EXIT_FAILURE) }
-        try? await Task.sleep(for: .milliseconds(50))
-        editor.selectAll(nil)
-        var latencies = [Double]()
-        for _ in 0..<64 {
-            let start = ProcessInfo.processInfo.systemUptime
-            editor.insertText("a", replacementRange: editor.selectedRange())
-            editor.window?.contentView?.layoutSubtreeIfNeeded()
-            latencies.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        guard composer.text == String(repeating: "a", count: 64) else { exit(EXIT_FAILURE) }
-        latencies.sort()
-        print("Insertion + synchronous layout ms, median and p95", latencies[32], latencies[60])
-        composer.hide()
-        print("Action to editable (ms), first then warm: \(times)")
-        print("Settings opened twice with three shortcut recorders")
-        NSApp.terminate(nil)
-    }
-
-    private func checkEditing(_ editor: ComposerTextView) async {
-        func key(_ letter: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = .command) {
-            guard let window = editor.window, window.isKeyWindow,
-                  let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, characters: letter, charactersIgnoringModifiers: letter,
-                    isARepeat: false, keyCode: code) else { exit(EXIT_FAILURE) }
-            NSApp.sendEvent(event)
-        }
-        let sample = "First thought 🧭\nSecond thought"
-        composer.text = "Good ideas often start as a question."
-        try? await Task.sleep(for: .milliseconds(100))
-        if let content = editor.window?.contentView {
-            snapshot(content, name: "Writing")
-            editor.window?.appearance = NSAppearance(named: .aqua)
-            try? await Task.sleep(for: .milliseconds(140))
-            snapshot(content, name: "Light")
-            editor.window?.appearance = nil
-        }
-        // Start from a saved draft. Two insertText calls in a synthetic event
-        // loop can otherwise share one undo group with the test setup.
-        composer.text = sample
-        let deadline = ContinuousClock.now + .seconds(1)
-        while editor.string != sample && ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        editor.setSelectedRange(NSRange(location: sample.utf16.count, length: 0))
-        key("a", 0)
-        func require(_ success: Bool, _ label: String) {
-            guard success else {
-                print("Editing check failed: \(label), lengths \(editor.string.utf16.count)/\(composer.text.utf16.count), selection \(editor.selectedRange()), undo \(editor.undoManager?.canUndo == true), redo \(editor.undoManager?.canRedo == true)")
-                exit(EXIT_FAILURE)
-            }
-            print("Passed: \(label)")
-        }
-        let all = NSRange(location: 0, length: sample.utf16.count)
-        require(editor.selectedRange() == all, "Select All across lines and emoji")
-        for letter in ["x", "c", "v"] {
-            let item = NSApp.mainMenu?.item(withTitle: "Edit")?.submenu?.items.first { $0.keyEquivalent == letter }
-            guard let action = item?.action else { exit(EXIT_FAILURE) }
-            require((NSApp.target(forAction: action) as? ComposerTextView) === editor, "Edit target for ⌘" + letter)
-        }
-        editor.insertText("Replacement", replacementRange: editor.selectedRange())
-        try? await Task.sleep(for: .milliseconds(40))
-        require(composer.text == "Replacement", "Replace selection")
-        key("z", 6)
-        try? await Task.sleep(for: .milliseconds(40))
-        require(editor.string == sample && composer.text == sample, "Undo replacement")
-        key("Z", 6, [.command, .shift])
-        try? await Task.sleep(for: .milliseconds(40))
-        require(editor.string == "Replacement" && composer.text == "Replacement", "Redo replacement")
-        let partial = NSRange(location: 2, length: 5)
-        editor.setSelectedRange(partial)
-        composer.hide()
-        newPostRequested()
-        try? await Task.sleep(for: .milliseconds(50))
-        require(editor.selectedRange() == partial, "Reopen selection")
-        composer.showOrFocus(prefill: "🧭")
-        try? await Task.sleep(for: .milliseconds(50))
-        require(editor.string == "Re🧭ment", "Capture replaces only the selected range")
-        key("z", 6)
-        try? await Task.sleep(for: .milliseconds(50))
-        require(editor.string == "Replacement" && editor.selectedRange() == partial, "Undo capture and restore selection")
-        key("Z", 6, [.command, .shift])
-        try? await Task.sleep(for: .milliseconds(50))
-        require(editor.string == "Re🧭ment", "Redo capture")
-        key("a", 0)
-        let long = (1...35).map { "Line \($0)   •   a quick capture" }.joined(separator: "\n")
-        editor.insertText(long, replacementRange: editor.selectedRange())
-        try? await Task.sleep(for: .milliseconds(180))
-        let height = editor.window?.frame.height ?? 0
-        require(height > 300 && height <= 440 && editor.string == long, "Long draft expands and scrolls")
-        if let content = editor.window?.contentView { snapshot(content, name: "Long") }
-        key("a", 0)
-        editor.insertText("Small again", replacementRange: editor.selectedRange())
-        try? await Task.sleep(for: .milliseconds(150))
-        require(editor.window?.frame.height == AppConstants.composerSize.height, "Return to compact size")
-        key("\r", 36, [])
-        try? await Task.sleep(for: .milliseconds(50))
-        require(composer.isVisible && composer.text == "Small again\n", "Return inserts a newline")
-        key("\u{1b}", 53, [])
-        try? await Task.sleep(for: .milliseconds(50))
-        require(!composer.isVisible && services.notes.state.draft == "Small again\n", "Escape saves without publishing")
-
-    }
-
-    /// Exercise the actual composer using an isolated pasteboard and generated
-    /// pixels. Smoke mode has no author, never requests upload or signs a note.
-    private func checkImages() async {
-        newPostRequested()
-        guard let editor = composer.editor, let window = editor.window else { exit(EXIT_FAILURE) }
-        if CommandLine.arguments.contains("--check-picker") {
-            try? await Task.sleep(for: .milliseconds(100))
-            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, characters: "o", charactersIgnoringModifiers: "o",
-                    isARepeat: false, keyCode: 31) else { exit(EXIT_FAILURE) }
-            NSApp.sendEvent(event)
-            let end = ContinuousClock.now + .seconds(4)
-            while window.attachedSheet == nil && ContinuousClock.now < end {
-                try? await Task.sleep(for: .milliseconds(30))
-            }
-            guard let picker = window.attachedSheet as? NSOpenPanel, picker.allowsMultipleSelection,
-                  composer.isVisible else { print("Picker did not open"); exit(EXIT_FAILURE) }
-            picker.cancel(nil)
-            try? await Task.sleep(for: .milliseconds(500))
-            guard composer.isVisible, window.attachedSheet == nil else { exit(EXIT_FAILURE) }
-            print("Passed: ⌘O opens a multi-image picker and Cancel preserves composer")
-        }
-        let board = NSPasteboard.withUniqueName()
-        defer { board.releaseGlobally() }
-        for color in [NSColor.systemTeal, NSColor.systemOrange] {
-            let square = NSImage(size: NSSize(width: 80, height: 60))
-            square.lockFocus()
-            color.setFill()
-            NSRect(x: 0, y: 0, width: 80, height: 60).fill()
-            square.unlockFocus()
-            board.clearContents()
-            guard let data = square.tiffRepresentation, board.setData(data, forType: .tiff),
-                  editor.receiveImages(from: board) else { exit(EXIT_FAILURE) }
-        }
-        let deadline = ContinuousClock.now + .seconds(4)
-        while composer.preparing && ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        try? await Task.sleep(for: .milliseconds(180))
-        guard composer.images.count == 2, window.frame.height >= 210,
-              let content = window.contentView else { print("Image preview failed"); exit(EXIT_FAILURE) }
-        snapshot(content, name: "Images")
-        for item in composer.images { composer.removeImage(item) }
-        try? await Task.sleep(for: .milliseconds(120))
-        guard composer.images.isEmpty, window.frame.height == AppConstants.composerSize.height,
-              services.imagePosts.isEmpty else { exit(EXIT_FAILURE) }
-        print("Passed: local image paste, preview, removal and compact sizing")
-        composer.hide()
-    }
-
-    /// Optional test captures contain only the app’s isolated sample windows.
-    private func snapshot(_ content: NSView, name: String) {
-        guard let directory = ProcessInfo.processInfo.environment["NOSTRBAR_SMOKE_OUTPUT"],
-              let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { return }
-        content.cacheDisplay(in: content.bounds, to: bitmap)
-        let file = URL(fileURLWithPath: directory).appendingPathComponent(name + ".png")
-        try? bitmap.representation(using: .png, properties: [:])?.write(to: file, options: .withoutOverwriting)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -341,32 +126,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func copyLastNoteLink() {
-        guard let event = services.lastPublishedEvent,
-              let link = Nip19.nevent(eventIDHex: event.id, authorHex: event.pubkey, kind: event.kind)
-        else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(link, forType: .string)
+        guard let event = services.lastPublishedEvent, let link = Nip19.webLink(to: event) else { return }
+        Clipboard.copy(link)
     }
 
-    func openSettings() {
+    @objc private func settingsRequested() { openSettings() }
+
+    func openSettings(_ tab: SettingsTab? = nil) {
         if let setupWindow { setupWindow.show(); return }
-        settingsWindow.show()
+        // The menu bar's exclamation mark leads to what is missing.
+        settingsWindow.show(tab ?? (services.account.publicKey == nil ? .you : services.relays.isEmpty ? .relays : nil))
     }
 
-    private func showSetup(mode: SetupView.Mode) {
+    private func showSetup() {
         if setupWindow == nil {
-            setupWindow = SetupWindowController(services: services, mode: mode) { [weak self] in
-                guard let self else { return }
-                self.setupWindow?.close()
-                self.setupWindow = nil
-                self.menuBar.refreshIcon()
+            setupWindow = SetupWindowController(services: services) { [weak self] in
+                self?.setupWindow = nil
+                self?.menuBar.refreshIcon()
             }
         }
         setupWindow?.show()
     }
 
+    /// Fires the lights from the composer into the menu bar, then shows the receipt.
+    func launch(_ flight: Flight) {
+        let start = composer.takeLaunch()
+        let screen = start.flatMap { point in NSScreen.screens.first { $0.frame.contains(point) } }
+            ?? menuBar.place?.screen ?? NSScreen.main
+        guard let screen else { return }
+        // Stay on the screen of the composer. Its own menu bar may not show the icon.
+        let icon = menuBar.place.flatMap { $0.screen == screen ? $0.point : nil }
+        let target = icon ?? CGPoint(x: screen.visibleFrame.maxX - 80, y: screen.visibleFrame.maxY + 8)
+        let land: @MainActor @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            menuBar.glow()
+            receipt.show(flight, below: target, on: screen)
+        }
+        guard let start, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { land(); return }
+        shot.fire(lights: flight.relays.count, from: start, to: target, on: screen, landed: land)
+    }
+
+    private func review(_ flight: Flight) {
+        if let id = flight.note?.id, let note = services.unconfirmed.first(where: { $0.id == id }) { review(note) }
+        else if let post = services.imagePosts.last(where: { !services.uploading.contains($0.id) }) { reviewUpload(post) }
+    }
+
     private func reviewUpload(_ post: ImagePost) {
-        NSApp.activate(ignoringOtherApps: true)
+        Focus.borrow()
+        defer { Focus.giveBack() }
         let alert = NSAlert()
         alert.messageText = services.uploadFailures[post.id] ?? "Image post interrupted"
         let available = composer.canRestoreImages
@@ -393,7 +200,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func review(_ note: PendingNote) {
-        NSApp.activate(ignoringOtherApps: true)
+        Focus.borrow()
+        defer { Focus.giveBack() }
         let alert = NSAlert()
         alert.messageText = services.outcomes[note.id] ?? "Delivery unconfirmed"
         let eligible = note.canResend(as: services.account.publicKey, relays: services.relays)

@@ -28,9 +28,15 @@ enum class ComposerErrorAction {
     /** Signing/configuration problem: send the user to Settings. */
     OPEN_SETTINGS,
 
+    /** The text holds a private key: offer to take it out. */
+    REMOVE_KEY,
+
     /** Terminal/self-explanatory message: only allow dismissing. */
     DISMISS
 }
+
+/** What one relay did with the note that is on its way. */
+enum class RelayLight { WAITING, ACCEPTED, REFUSED, SILENT }
 
 data class PublishedNote(
     val eventId: String,
@@ -60,8 +66,14 @@ data class ComposerState(
     val uploadServer: BlossomServer? = null,
     val failedUploadServer: BlossomServer? = null,
     val uploaded: Boolean = false,
-    val uploadPercent: Int? = null
+    val uploadPercent: Int? = null,
+    /** One light for each relay of the note on its way, in the order of the relays. */
+    val lights: List<RelayLight> = emptyList(),
+    /** Each post is confirmed with the phone's screen lock. */
+    val asks: Boolean = false
 ) {
+    val accepted: Int get() = lights.count { it == RelayLight.ACCEPTED }
+
     val canUseBackup: Boolean get() = media != null && !uploaded && !isPublishing && !preparing &&
         errorAction == ComposerErrorAction.RETRY && errorMessage != null &&
         failedUploadServer != null && failedUploadServer == blossom &&
@@ -70,6 +82,9 @@ data class ComposerState(
 
 sealed class ComposerEffect {
     object CloseApp : ComposerEffect()
+
+    /** Ask for the screen lock, then report to [ComposerViewModel.onOwnerAnswer]. */
+    object AskOwner : ComposerEffect()
     data class LaunchSignerIntent(
         val intent: Intent
     ) : ComposerEffect()
@@ -97,11 +112,11 @@ class ComposerViewModel(
 
     init {
         viewModelScope.launch {
-            val (draft, pending, setup, pubkey, relays, server) = prefs.launchState()
+            val (draft, pending, setup, pubkey, relays, server, asks) = prefs.launchState()
             val merged = mergeSharedText(mergeSharedText(draft, pending), beforeLoad)
             beforeLoad = ""
             _state.value = state.value.copy(errorMessage = state.value.errorMessage, loaded = true, content = merged, isSetup = setup,
-                pubkey = pubkey, relays = relays, blossom = server, saved = merged == draft)
+                pubkey = pubkey, relays = relays, blossom = server, asks = asks, saved = merged == draft)
             if (merged != draft) saveDraftImmediately()
             launch {
                 prefs.isSetupFlow.collect {
@@ -113,6 +128,7 @@ class ComposerViewModel(
             launch { prefs.blossomFlow.collect { _state.value = state.value.copy(blossom = it) } }
             launch { prefs.qualityFlow.collect { _state.value = state.value.copy(defaultQuality = it) } }
             launch { prefs.relaysFlow.collect { _state.value = state.value.copy(relays = it) } }
+            launch { prefs.asksFlow.collect { _state.value = state.value.copy(asks = it) } }
         }
     }
 
@@ -131,8 +147,8 @@ class ComposerViewModel(
 
     fun onSharedText(text: String) {
         if (text.isBlank()) return
-        if (containsSecret(text)) {
-            _state.value = state.value.copy(errorMessage = "Shared text contained a private key and was ignored.",
+        if (holdsKey(text)) {
+            _state.value = state.value.copy(errorMessage = "The shared text held a private key, so it was left out.",
                 errorAction = ComposerErrorAction.DISMISS)
             return
         }
@@ -168,7 +184,7 @@ class ComposerViewModel(
     private suspend fun saveDraftImmediately(): Boolean = writes.withLock {
         if (!state.value.loaded || state.value.saved) return@withLock true
         val text = draftForStorage()
-        if (containsSecret(text)) {
+        if (holdsKey(text)) {
             failSensitiveDraft()
             return@withLock false
         }
@@ -183,16 +199,25 @@ class ComposerViewModel(
             throw e
         } catch (_: Exception) {
             _state.value = state.value.copy(saved = false,
-                errorMessage = "Could not save your draft. Check available storage.",
+                errorMessage = "Your draft couldn’t be saved. Is the storage full?",
                 errorAction = ComposerErrorAction.DISMISS)
             false
         }
     }
 
+    private fun holdsKey(text: String) = SecretGuard.containsKey(text, state.value.pubkey)
+
     private fun failSensitiveDraft() {
         _state.value = state.value.copy(
-            errorMessage = "Private key detected. Remove it to save or publish this draft.",
-            errorAction = ComposerErrorAction.DISMISS)
+            errorMessage = "This is a private key. Anyone who sees it can post as you.",
+            errorAction = ComposerErrorAction.REMOVE_KEY)
+    }
+
+    /** Takes every private key out of the text and keeps the rest. */
+    fun removeKey() {
+        val current = state.value
+        if (!current.loaded || current.isPublishing || current.showSuccess) return
+        onContentChange(SecretGuard.redacted(current.content, current.pubkey).trim())
     }
 
     private var preparation: Job? = null
@@ -246,8 +271,8 @@ class ComposerViewModel(
             } catch (_: Exception) {
                 if (old == null) releaseSource()
                 _state.value = state.value.copy(preparing = false, pendingQuality = null,
-                    errorMessage = if (old != null) "Could not change quality. Your previous version is still attached."
-                    else "Could not safely prepare this file. Try a smaller photo or H.264/HEVC video with AAC audio under 150 MB.",
+                    errorMessage = if (old != null) "The quality couldn’t be changed. The earlier version is still attached."
+                    else "This file couldn’t be prepared safely. Try a smaller photo, or an MP4 video under 150 MB.",
                     errorAction = ComposerErrorAction.DISMISS)
             }
         }
@@ -282,19 +307,46 @@ class ComposerViewModel(
         if (state.value.canUseBackup) publishDraft(useBackup = true)
     }
 
+    /** What the owner of the phone confirmed. The same note can be sent again without asking. */
+    private data class Approval(val content: String, val media: String?, val author: String?)
+    private var approved: Approval? = null
+    private var asking: Pair<Approval, Boolean>? = null
+
+    /** The answer to [ComposerEffect.AskOwner]. */
+    fun onOwnerAnswer(isOwner: Boolean) {
+        val (approval, useBackup) = asking ?: return
+        asking = null
+        if (!isOwner) return
+        approved = approval
+        publishDraft(useBackup)
+    }
+
     private fun publishDraft(useBackup: Boolean) {
         val current = state.value
         val content = current.content.trim()
         if (!current.loaded || !current.isSetup || current.isPublishing || current.showSuccess || current.preparing || (content.isEmpty() && current.media == null)) return
-        if (containsSecret(content)) {
+        if (holdsKey(content)) {
             failSensitiveDraft()
             return
         }
+        if (!relayPublisher.isOnline()) {
+            // Say so before the key is touched or the scene starts.
+            _state.value = current.copy(errorMessage = RelayPublisher.OFFLINE, errorAction = ComposerErrorAction.RETRY)
+            flushDraft()
+            return
+        }
+        val approval = Approval(content, current.media?.hash, current.pubkey)
+        if (current.asks && approved != approval) {
+            asking = approval to useBackup
+            _effect.value = ComposerEffect.AskOwner
+            return
+        }
         draftJob?.cancel()
-        _state.value = current.copy(isPublishing = true, errorMessage = null, failedUploadServer = null)
+        _state.value = current.copy(isPublishing = true, errorMessage = null, failedUploadServer = null, publishedNote = null,
+            lights = List(RelayPublisher.targets(current.relays).size) { RelayLight.WAITING })
         runPublish {
             if (!saveDraftImmediately()) {
-                fail("Could not save the draft. Check available storage and retry.")
+                fail("Your draft couldn’t be saved, so nothing was sent. Is the storage full?")
                 return@runPublish
             }
             val item = current.media
@@ -305,14 +357,14 @@ class ComposerViewModel(
                 }
                 val author = signerRepo.getStoredPubkey()
                 if (author == null || current.pubkey != author || (mediaAuthor != null && mediaAuthor != author)) {
-                    fail("Account changed. Remove and reattach this file.", ComposerErrorAction.DISMISS)
+                    fail("You switched accounts. Remove the file and add it again.", ComposerErrorAction.DISMISS)
                     return@runPublish
                 }
                 mediaAuthor = author
                 if (uploaded == null) {
                     val primary = current.blossom
                     if (primary == null || prefs.blossomFlow.first() != primary) {
-                        fail("Review the Blossom server in Settings before uploading.", ComposerErrorAction.OPEN_SETTINGS)
+                        fail("Check your media server in Settings first.", ComposerErrorAction.OPEN_SETTINGS)
                         return@runPublish
                     }
                     uploadPreference = primary
@@ -353,25 +405,37 @@ class ComposerViewModel(
                 if (signed != null) handleSignature(signed)
                 else {
                     val request = signerRepo.buildSignIntent(content, kind, tags)
-                    if (request == null) fail("Signer unavailable.", ComposerErrorAction.OPEN_SETTINGS)
+                    if (request == null) fail("Your signer app isn’t available.", ComposerErrorAction.OPEN_SETTINGS)
                     else {
                         waitingForSigner = request.unsigned
                         _effect.value = ComposerEffect.LaunchSignerIntent(request.intent)
                     }
                 }
             }
-            else -> fail("Choose a signer in Settings.", ComposerErrorAction.OPEN_SETTINGS)
+            else -> fail("Choose who you post as in Settings.", ComposerErrorAction.OPEN_SETTINGS)
         }
     }
 
+    private var publishing: Job? = null
+
+    /** Stops while the file is on its way to the media server. The note itself is not out yet. */
+    fun cancelUpload() {
+        val percent = state.value.uploadPercent ?: return
+        publishing?.cancel()
+        val server = state.value.uploadServer?.base?.host
+        fail("You stopped before the note was sent. The file may already be public on $server.", ComposerErrorAction.DISMISS)
+        // A server keeps nothing of an incomplete file, so there is nothing to tell.
+        if (percent < 100) dismissError()
+    }
+
     private fun runPublish(block: suspend () -> Unit) {
-        viewModelScope.launch {
+        publishing = viewModelScope.launch {
             try {
                 block()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                fail("Could not finish publishing. Your draft is still here.")
+                fail("That didn’t work. Your draft is still here.")
             }
         }
     }
@@ -380,7 +444,7 @@ class ComposerViewModel(
         val expected = waitingForSigner ?: return
         waitingForSigner = null
         if (resultCode != android.app.Activity.RESULT_OK) {
-            fail("Signing cancelled.", ComposerErrorAction.DISMISS)
+            fail("You didn’t sign it, so nothing was sent.", ComposerErrorAction.DISMISS)
             return
         }
         runPublish {
@@ -393,14 +457,14 @@ class ComposerViewModel(
             is SignerRepository.SignOutcome.Signed -> {
                 val event = result.event
                 if (state.value.media != null && event.pubkey != mediaAuthor) {
-                    fail("Account changed. Review the attachment.", ComposerErrorAction.DISMISS)
+                    fail("You switched accounts. Remove the file and add it again.", ComposerErrorAction.DISMISS)
                     return
                 }
                 if (event.kind == Blossom.KIND) {
                     val item = requireNotNull(state.value.media)
                     val server = requireNotNull(state.value.uploadServer)
                     if (uploadPreference == null || prefs.blossomFlow.first() != uploadPreference) {
-                        fail("Media server changed. Review the destination and publish again.", ComposerErrorAction.DISMISS)
+                        fail("The media server changed. Check it and publish again.", ComposerErrorAction.DISMISS)
                         return
                     }
                     _state.value = state.value.copy(uploadPercent = 0)
@@ -425,9 +489,10 @@ class ComposerViewModel(
                     publish(event)
                 }
             }
-            is SignerRepository.SignOutcome.Error -> fail(result.message, ComposerErrorAction.OPEN_SETTINGS)
-            SignerRepository.SignOutcome.Cancelled -> fail("Signing cancelled.", ComposerErrorAction.DISMISS)
-            SignerRepository.SignOutcome.SignerUnavailable -> fail("Signer unavailable.", ComposerErrorAction.OPEN_SETTINGS)
+            is SignerRepository.SignOutcome.Error -> fail(result.message,
+                if (result.canRetry) ComposerErrorAction.RETRY else ComposerErrorAction.OPEN_SETTINGS)
+            SignerRepository.SignOutcome.Cancelled -> fail("You didn’t sign it, so nothing was sent.", ComposerErrorAction.DISMISS)
+            SignerRepository.SignOutcome.SignerUnavailable -> fail("Your signer app isn’t available.", ComposerErrorAction.OPEN_SETTINGS)
         }
     }
 
@@ -441,7 +506,7 @@ class ComposerViewModel(
         _state.value = state.value.copy(content = draftForStorage(), isPublishing = false, uploadPercent = null,
             failedUploadServer = failedServer,
             uploadServer = state.value.uploadServer.takeIf { uploaded != null },
-            errorMessage = if (merged) "$message Shared text was added. Review the draft before publishing." else message,
+            errorMessage = if (merged) "$message The text you shared meanwhile was added, so read it once more." else message,
             errorAction = if (merged) ComposerErrorAction.DISMISS else action)
         nextDraft = ""
     }
@@ -449,13 +514,20 @@ class ComposerViewModel(
     private suspend fun publish(event: SignedEvent) {
         // Re-send the exact event on a retry after a lost acknowledgement.
         retryEvent = event
-        val relays = prefs.relaysFlow.first()
-        val result = withContext(Dispatchers.IO) { relayPublisher.publish(event, relays) }
+        val relays = RelayPublisher.targets(prefs.relaysFlow.first())
+        _state.value = state.value.copy(lights = List(relays.size) { RelayLight.WAITING })
+        val lights = ++flight
+        val result = withContext(Dispatchers.IO) {
+            relayPublisher.publish(event, relays) { answer ->
+                viewModelScope.launch { if (lights == flight) light(relays.indexOf(answer.relay), answer) }
+            }
+        }
         if (!result.success) {
-            fail(result.error ?: "No relay acknowledged this note.")
+            fail(result.error ?: "No relay confirmed your note.")
             return
         }
         retryEvent = null
+        approved = null
         // Never leak private relay paths, query tokens or unpublished destinations in links.
         val hints = listOfNotNull(result.relay?.takeIf { it in RelayConfig.DEFAULT_RELAYS })
         val nevent = Nip19.nevent(event.id, hints, event.pubkey, event.kind)
@@ -469,6 +541,19 @@ class ComposerViewModel(
         _state.value = state.value.copy(media = null, uploadServer = null, failedUploadServer = null, uploaded = false, content = next, saved = false, isPublishing = false,
             showSuccess = next.isEmpty(), publishedNote = note, errorMessage = null)
         saveDraftImmediately()
+    }
+
+    /** Counts the posts, so a late answer never lights a relay of the next one. */
+    private var flight = 0
+
+    private fun light(index: Int, answer: RelayAttempt) {
+        if (index !in state.value.lights.indices) return
+        val light = when {
+            answer.isDelivered -> RelayLight.ACCEPTED
+            answer is RelayAttempt.Rejected -> RelayLight.REFUSED
+            else -> RelayLight.SILENT
+        }
+        _state.value = state.value.copy(lights = state.value.lights.toMutableList().also { it[index] = light })
     }
 
     fun onDoneAfterPublish() {
@@ -490,9 +575,6 @@ class ComposerViewModel(
     fun onRetry() = onPublishClicked()
     fun dismissError() { _state.value = state.value.copy(errorMessage = null) }
 }
-
-private val nsecPattern = Regex("nsec1[023456789acdefghjklmnpqrstuvwxyz]{58}", RegexOption.IGNORE_CASE)
-internal fun containsSecret(content: String): Boolean = nsecPattern.containsMatchIn(content)
 
 /** Merge shared text without truncating it or destroying an existing draft. */
 internal fun mergeSharedText(current: String, shared: String): String {

@@ -1,4 +1,4 @@
 <resources>
-    <color name="window_background_light">#FCFBFF</color>
-    <color name="window_background_dark">#121118</color>
+    <color name="window_background_light">#FBFAFF</color>
+    <color name="window_background_dark">#0C0A14</color>
 </resources>

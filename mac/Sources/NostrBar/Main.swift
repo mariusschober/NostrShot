@@ -8,6 +8,10 @@ enum NostrBarApp {
     static var smoke: Bool { isolatedCheck || CommandLine.arguments.contains("--smoke-settings") }
 
     static func main() {
+        if CommandLine.arguments.contains("--version") {
+            print(AppConstants.version)
+            return
+        }
         // Single-instance guard: prevent duplicate menu-bar processes
         // (~/Projects/NostrShot/build vs /Applications) doubling resident memory.
         let bundleID = AppConstants.bundleIdentifier

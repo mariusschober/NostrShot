@@ -19,6 +19,9 @@ class Attachment internal constructor(
 
 internal const val LIMIT = 150L * 1024 * 1024
 
+/** The longer edge of a preview, enough for the width of a phone. */
+private const val PREVIEW = 1280
+
 // Own the output across the dispatch boundary so cancellation during the
 // return to the UI cannot leave a finished but unreachable private file.
 internal suspend fun prepare(context: Context, uri: Uri, quality: MediaQuality = MediaQuality.ADAPTIVE): Attachment {
@@ -73,7 +76,7 @@ private suspend fun prepareFile(context: Context, uri: Uri, quality: MediaQualit
             frames.setDataSource(output.path)
             val width = dimensions.substringBefore('x').toInt()
             val height = dimensions.substringAfter('x').toInt()
-            val scale = 480f / maxOf(width, height)
+            val scale = minOf(1f, PREVIEW.toFloat() / maxOf(width, height))
             preview = requireNotNull(frames.getScaledFrameAtTime(0,
                 MediaMetadataRetriever.OPTION_CLOSEST_SYNC, maxOf(1,(width*scale).toInt()),
                 maxOf(1,(height*scale).toInt())))
@@ -101,7 +104,7 @@ private suspend fun prepareFile(context: Context, uri: Uri, quality: MediaQualit
         if (jpeg < 90 && clean.hasTextEdges()) jpeg = if (quality == MediaQuality.EFFICIENT) 82 else 90
         dimensions = "${clean.width}x${clean.height}"
         output.outputStream().buffered().use { check(clean.compress(Bitmap.CompressFormat.JPEG, jpeg, it)) }
-        val small = fit(Size(clean.width, clean.height), 480)
+        val small = fit(Size(clean.width, clean.height), PREVIEW)
         preview = Bitmap.createScaledBitmap(clean, small.width, small.height, true)
         if (preview !== clean) clean.recycle()
     }
