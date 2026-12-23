@@ -1,22 +1,31 @@
+<!-- Drawn by android/scripts/make_icons.sh. Change ShotMark.swift, not this file. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:pathData="M0,0H108V108H0Z">
+    <path android:pathData="M0.00,0.00L108.00,0.00L108.00,108.00L0.00,108.00Z">
         <aapt:attr name="android:fillColor">
-            <gradient android:startX="28" android:startY="20" android:endX="72" android:endY="91">
-                <item android:offset="0" android:color="#AFABFF"/>
-                <item android:offset="0.42" android:color="#7954FF"/>
-                <item android:offset="0.75" android:color="#5237E5"/>
-                <item android:offset="1" android:color="#241795"/>
+            <gradient android:startX="24" android:startY="14" android:endX="82" android:endY="98">
+                <item android:offset="0.0" android:color="#FF4A22B8"/>
+                <item android:offset="1.0" android:color="#FF0B0520"/>
             </gradient>
         </aapt:attr>
     </path>
-    <path android:pathData="M0,0H108V12C74,48 25,31 0,88Z">
+    <path android:pathData="M0.00,0.00L108.00,0.00L108.00,108.00L0.00,108.00Z">
         <aapt:attr name="android:fillColor">
-            <gradient android:startX="26" android:startY="22" android:endX="43" android:endY="56"
-                android:startColor="#54FFFFFF" android:endColor="#06FFFFFF"/>
+            <gradient android:type="radial" android:centerX="53" android:centerY="55" android:gradientRadius="42">
+                <item android:offset="0.0" android:color="#809A3DFF"/>
+                <item android:offset="0.5" android:color="#388A3DFF"/>
+                <item android:offset="1.0" android:color="#008A3DFF"/>
+            </gradient>
         </aapt:attr>
     </path>
-    <path android:pathData="M0,104C44,83 72,102 108,30V108H0Z" android:fillColor="#282CBAFF"/>
+    <path android:pathData="M0.00,0.00L108.00,0.00L108.00,108.00L0.00,108.00Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="67" android:centerY="41" android:gradientRadius="24">
+                <item android:offset="0.0" android:color="#66D545F0"/>
+                <item android:offset="1.0" android:color="#00D545F0"/>
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>

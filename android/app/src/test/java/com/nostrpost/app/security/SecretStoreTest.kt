@@ -1,5 +1,6 @@
 package com.nostrpost.app.security
 
+import com.nostrpost.app.MemoryKeys
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
@@ -136,6 +137,64 @@ class SecretStoreTest {
         val (store, _) = newStore(provider)
         assertUnavailable(SecretUnavailableException.Reason.KEY_MISSING) { store.loadSecret() }
         assertEquals(0, provider.createCount)
+    }
+
+    @Test
+    fun busyKeyStoreIsAskedAgainAndNeverMeansLost() = runBlocking {
+        val keys = MemoryKeys()
+        val file = File(tmp.root, "nostr_secret.enc")
+        val store = AndroidKeystoreSecretStore(keys, file)
+        val secret = ByteArray(32) { 5 }
+        store.storeSecret(secret) {}
+        val sealed = file.readBytes()
+
+        keys.looks = 0
+        keys.onLook = { if (it < 3) throw java.security.ProviderException("busy") }
+        assertArrayEquals(secret, store.loadSecret())
+        assertEquals(3, keys.looks)
+
+        keys.onLook = { throw java.security.ProviderException("busy") }
+        val error = runCatching { store.loadSecret() }.exceptionOrNull() as SecretUnavailableException
+        assertEquals(SecretUnavailableException.Reason.BUSY, error.reason)
+        assertTrue(error.isTemporary)
+        assertFalse("a hiccup must not send anyone looking for their backup", error.message!!.contains("import", true))
+        assertArrayEquals(sealed, file.readBytes())
+
+        keys.onLook = {}
+        assertArrayEquals(secret, store.loadSecret())
+    }
+
+    /** Up to Android 11 a key store that does not answer looks like one that has no key. */
+    @Test
+    fun missingKeyIsLookedAtAgain() = runBlocking {
+        val keys = MemoryKeys()
+        val store = AndroidKeystoreSecretStore(keys, File(tmp.root, "nostr_secret.enc"))
+        store.storeSecret(ByteArray(32) { 6 }) {}
+        val key = keys.key
+        keys.key = null
+        keys.looks = 0
+        keys.onLook = { if (it == 2) keys.key = key }
+        assertArrayEquals(ByteArray(32) { 6 }, store.loadSecret())
+    }
+
+    @Test
+    fun saveThatCannotBeOpenedAgainKeepsTheOldKey() = runBlocking {
+        val keys = MemoryKeys()
+        val file = File(tmp.root, "nostr_secret.enc")
+        val store = AndroidKeystoreSecretStore(keys, file)
+        store.storeSecret(ByteArray(32) { 1 }) {}
+        val key = keys.key
+        val sealed = file.readBytes()
+
+        keys.onLook = { keys.key = keys.newKey() } // writes with one key and reads with another
+        val error = runCatching { store.storeSecret(ByteArray(32) { 2 }) {} }.exceptionOrNull() as SecretUnavailableException
+        assertEquals(SecretUnavailableException.Reason.IO, error.reason)
+        assertArrayEquals(sealed, file.readBytes())
+        assertEquals("no copy is left behind", listOf(file.name), tmp.root.list()!!.toList())
+
+        keys.onLook = {}
+        keys.key = key
+        assertArrayEquals(ByteArray(32) { 1 }, store.loadSecret())
     }
 
     @Test

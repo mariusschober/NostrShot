@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.util.Log
+import com.nostrpost.app.media.Blossom
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -58,8 +59,13 @@ object Nip55 {
         return infos.mapNotNull { it.activityInfo?.packageName }.distinct()
     }
 
-    fun createGetPublicKeyIntent(permissionsJson: String? = null): Intent {
+    /**
+     * Asks one chosen signer who the person is. Without a package any app that claims the
+     * `nostrsigner:` address could answer, and every later note would carry its identity.
+     */
+    fun createGetPublicKeyIntent(signerPackage: String, permissionsJson: String? = null): Intent {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("nostrsigner:"))
+        intent.`package` = signerPackage
         intent.putExtra("type", "get_public_key")
         if (permissionsJson != null) {
             intent.putExtra("permissions", permissionsJson)
@@ -78,14 +84,13 @@ object Nip55 {
         return intent
     }
 
-    fun permissionsForKind1(): String {
-        // [{"type":"sign_event","kind":1}]
-        val arr = JSONArray()
-        val obj = JSONObject()
-        obj.put("type", "sign_event")
-        obj.put("kind", 1)
-        arr.put(obj)
-        return arr.toString()
+    /** What the app will ask a signer for: text notes, and the pass that lets one file be uploaded. */
+    fun permissions(): String {
+        val list = JSONArray()
+        for (kind in listOf(1, Blossom.KIND)) {
+            list.put(JSONObject().put("type", "sign_event").put("kind", kind))
+        }
+        return list.toString()
     }
 
     /**

@@ -4,20 +4,30 @@
 
 ## Entry points and state
 
-[MainActivity](app/src/main/java/com/nostrpost/app/MainActivity.kt) routes a launcher start, plain-text share, widget, Quick Settings tile or camera shortcut into a single task. The quick editor uses a native Android text field in a translucent window. It defers Compose until expansion or setup. No overlay permission is needed.
+[MainActivity](app/src/main/java/com/nostrpost/app/MainActivity.kt) routes a launcher start, plain-text share, widget, Quick Settings tile or camera shortcut into a single task. The quick editor uses a native Android text field in a translucent window. It defers Compose until expansion or setup. No overlay permission is needed. The full app covers what is behind it, so the home screen can stop drawing, and it follows the phone’s rotation.
 
-[ComposerViewModel](app/src/main/java/com/nostrpost/app/composer/ComposerViewModel.kt) owns the draft, attachment, signer request and retry state. Both editors share this model. DataStore loads the draft, identity, relays and media host in one snapshot. Writes are serialized, debounced for 300 ms and flushed on pause and before signing. Shared text arriving during delivery stays separate until the outcome is known.
+[ComposerViewModel](app/src/main/java/com/nostrpost/app/composer/ComposerViewModel.kt) owns the draft, attachment, signer request and retry state. Both editors share this model. DataStore loads the draft, identity, relays, media host and the unlock setting in one snapshot. Writes are serialized, debounced for 300 ms and flushed on pause and before signing. Shared text arriving during delivery stays separate until the outcome is known.
 
 The resizable widget chooses a RemoteViews layout for the space the launcher provides. Updates occur on placement, resizing and transitions between empty and nonempty drafts. The photo and video widgets open the camera via distinct immutable intents. No widget publishes a note directly.
 
 ## Signatures and delivery
 
 1. For a text note, construct a kind 1 event. For an attachment, prepare and upload the file first, then include its public URL and NIP-92 media attributes in the note.
-2. [SignerRepository](app/src/main/java/com/nostrpost/app/signing/SignerRepository.kt) uses the selected local or NIP-55 signer. Setup requests permission for kind 1. The external path first tries remembered approval via the signer’s content provider. When interactive approval is needed it launches a package-targeted intent. An explicit rejection stops the operation.
+2. [SignerRepository](app/src/main/java/com/nostrpost/app/signing/SignerRepository.kt) uses the selected local or NIP-55 signer. Setup asks one chosen signer, by package, for the public key and for permission to sign text notes and upload passes (kinds 1 and 24242). Without the package, any app could answer in the signer’s place. The external path first tries remembered approval via the signer’s content provider. When interactive approval is needed it launches a package-targeted intent. An explicit rejection stops the operation.
 3. [EventVerifier](app/src/main/java/com/nostrpost/app/nostr/EventVerifier.kt) compares the signed fields against the request, recomputes the canonical event ID and verifies the Schnorr signature. The app uses the ACINQ secp256k1 Android library with a JVM binding for tests.
-4. [RelayPublisher](app/src/main/java/com/nostrpost/app/nostr/RelayPublisher.kt) sends the same signed event over concurrent OkHttp WebSockets. Each attempt has an eight-second deadline. A matching positive acknowledgement ends the race. If none arrives, a matching duplicate response also counts as delivery. There are no background subscriptions or persistent publishing jobs.
+4. [RelayPublisher](app/src/main/java/com/nostrpost/app/nostr/RelayPublisher.kt) sends the same signed event over concurrent OkHttp WebSockets. Each attempt has an eight-second deadline. The person is done with the first matching acknowledgement, and the other relays continue in a scope that outlives the screen. If none accepts, a matching duplicate response also counts as delivery. If the person cancels before any relay has the note, nothing more is sent. There are no background subscriptions or persistent publishing jobs.
 
 An uncertain delivery leaves the draft and signed event available. An unchanged retry with the same account can reuse the event ID. The event cache is in memory. A new process restores draft text only.
+
+## Keys
+
+[AndroidKeystoreSecretStore](app/src/main/java/com/nostrpost/app/security/AndroidKeystoreSecretStore.kt) encrypts a local key with a wrapping key in Android Keystore. A new file replaces the old one only after it was read back, opened and compared with the key that belongs in it. Only a definite answer from Android counts as a lost key. Every other error keeps the file and lets the person try again.
+
+[SecretGuard](app/src/main/java/com/nostrpost/app/nostr/SecretGuard.kt) looks for private keys in the text before it is saved, and again before anything is signed. [DeviceOwner](app/src/main/java/com/nostrpost/app/security/DeviceOwner.kt) opens the system’s own unlock screen for **Ask before each post**, a backup or a change of that setting. [SecretClip](app/src/main/java/com/nostrpost/app/security/SecretClip.kt) takes a copied key off the clipboard again.
+
+## The moment of posting
+
+[ShotMark](app/src/main/java/com/nostrpost/app/ui/ShotMark.kt) holds the numbers of the mark, the same as on the Mac. [Shot](app/src/main/java/com/nostrpost/app/composer/Shot.kt) is one Android view for both editors: the night opens from the Publish button, one light flies for each relay, and each shines with that relay’s answer. An upload fills a ring around the point first. The view draws only while something moves. With animations turned off in Android, it shows each state without movement.
 
 ## Media pipeline
 

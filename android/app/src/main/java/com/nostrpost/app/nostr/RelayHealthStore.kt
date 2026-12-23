@@ -9,21 +9,17 @@ data class RelayHealth(
     val lastLatencyMs: Long? = null
 ) {
     fun statusText(nowMillis: Long = System.currentTimeMillis()): String = when {
-        lastError != null && lastSuccessAtMillis == null -> "failed: $lastError"
-        lastError != null -> "last attempt failed: $lastError"
+        lastError != null -> "Last note failed: $lastError"
         lastSuccessAtMillis != null -> {
             val ageSec = ((nowMillis - lastSuccessAtMillis) / 1000).coerceAtLeast(0)
             val age = when {
-                ageSec < 60 -> "${ageSec}s ago"
-                ageSec < 3600 -> "${ageSec / 60}m ago"
-                else -> "${ageSec / 3600}h ago"
+                ageSec < 60 -> "just now"
+                ageSec < 3600 -> "${ageSec / 60} min ago"
+                else -> "${ageSec / 3600} h ago"
             }
-            buildString {
-                append("last OK $age")
-                lastLatencyMs?.let { append(" · ${it}ms") }
-            }
+            "Took your note $age" + (lastLatencyMs?.let { " in $it ms" } ?: "")
         }
-        else -> "no attempt yet"
+        else -> "Not used yet"
     }
 }
 

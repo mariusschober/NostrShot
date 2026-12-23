@@ -21,16 +21,16 @@ internal object KeyImport {
 
     fun parse(raw: String): Result {
         val input = raw.trim()
-        if (input.isEmpty()) return Result.Error("Enter nsec1… or 64-char hex")
+        if (input.isEmpty()) return Result.Error("A private key starts with nsec1.")
         if (input.startsWith("nsec1", ignoreCase = true)) {
             val bytes = try {
                 Bech32.decodeNsec(input)
             } catch (_: Exception) {
-                return Result.Error("Invalid nsec — check the key and try again")
+                return Result.Error("There’s a typo in this key. Check it and try again.")
             }
             if (bytes.size != 32) {
                 bytes.fill(0)
-                return Result.Error("Invalid nsec — wrong key length")
+                return Result.Error("This key isn’t complete.")
             }
             return derive(bytes)
         }
@@ -38,15 +38,15 @@ internal object KeyImport {
             val bytes = try {
                 Hex.decode(input)
             } catch (_: Exception) {
-                return Result.Error("Invalid secret key")
+                return Result.Error("This isn’t a valid private key.")
             }
             if (bytes.size != 32) {
                 bytes.fill(0)
-                return Result.Error("Invalid secret key")
+                return Result.Error("This isn’t a valid private key.")
             }
             return derive(bytes)
         }
-        return Result.Error("Enter nsec1… or 64-char hex")
+        return Result.Error("A private key starts with nsec1.")
     }
 
     private fun derive(bytes: ByteArray): Result {
@@ -55,7 +55,7 @@ internal object KeyImport {
             Result.Ok(bytes, pubkey)
         } catch (_: Exception) {
             bytes.fill(0)
-            Result.Error("Invalid secret key")
+            Result.Error("This isn’t a valid private key.")
         }
     }
 }

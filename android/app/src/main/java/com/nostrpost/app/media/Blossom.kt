@@ -110,11 +110,21 @@ internal object Blossom {
             }
             val request = Request.Builder().url(server.uploadUrl).put(body)
                 .header("Authorization","Nostr $token").header("X-SHA-256",media.hash).build()
-            transport.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw UploadRejected(response.code)
-                val src = requireNotNull(response.body).source()
-                require(!src.request(65537))
-                receipt(server, auth.pubkey, media, JSONObject(src.readUtf8()))
+            val call = transport.newCall(request)
+            // The call blocks its thread, so somebody else has to end it when the upload is cancelled.
+            val guard = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { call.cancel() } }
+            try {
+                call.execute().use { response ->
+                    if (!response.isSuccessful) throw UploadRejected(response.code)
+                    val src = requireNotNull(response.body).source()
+                    require(!src.request(65537))
+                    receipt(server, auth.pubkey, media, JSONObject(src.readUtf8()))
+                }
+            } catch (e: IOException) {
+                ensureActive() // A connection that ended because the person stopped it is no failure.
+                throw e
+            } finally {
+                guard.cancel()
             }
         }
 }

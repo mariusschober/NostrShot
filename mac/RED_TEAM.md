@@ -1,4 +1,39 @@
-# NostrBar for Mac • release review
+# Security reviews of Nostr Shot for Mac
+
+[Guide](README.md#your-key) · [Architecture](ARCHITECTURE.md#keys)
+
+## Version 2.0.0 • review of 1.3.1 with the private key as the target
+
+Reviewed in December 2026 on macOS 27.3.1, on an M1 Pro. All attacks used disposable keys and a copy of the app with its own Keychain item. Nobody’s real key was read.
+
+| Risk | What was possible in 1.3.1 | Now | Proof |
+|---|---|---|---|
+| **High** | Any program running as you could start Nostr Shot with its own library inside (`DYLD_INSERT_LIBRARIES`) and read the private key. macOS trusts the app, so it asked nobody. The same program was refused when it tried by itself. | Every build has the Hardened Runtime, and the build script fails without it. | `scripts/check_injection.sh` offers a library to the app and to an unprotected copy. Only the copy loads it. |
+| **High** | A private key pasted into the composer could be saved in the draft and published. Nobody can take back a published key. | The composer and the signer both refuse `nsec1…`, `ncryptsec1…` and your own key in hexadecimal. The key never reaches the draft file. | `KeyVaultTests`, `ComposerTests` |
+| Medium | Only your Mac password stood between a copied disk or backup and the key. The setting “this device only” [has no effect](https://developer.apple.com/documentation/security/ksecattraccessible) in the login Keychain, so backups contained the item. | New keys are sealed by the Secure Enclave. Keys from earlier versions are sealed when you choose it. | Tests with the real Secure Enclave: it opens only what it sealed, and refuses altered or renamed boxes. |
+| Medium | Nothing asked you before the key was used. Software that got through to it could post as you. | Optional: Touch ID or your password before every post, enforced by the Secure Enclave. | `KeyVaultTests` with a simulated person. See the limits below. |
+| Medium | The key stayed in memory for as long as the app ran. | It is opened for one signature and then overwritten. | Code review. A test can’t look into released memory. |
+| Medium | A key pasted during setup stayed on the clipboard. | It is cleared once the key is stored. A key copied for a backup expires after a minute, stays off your other devices and is marked as confidential for clipboard managers. | `ClipboardTests` |
+| Low | Other accounts on the same Mac could read drafts, unsent notes and prepared images. | Readable by your account only. Older files are closed at launch. | `ComposerTests` |
+| Low | A faulty signature would have been sent. In theory it can reveal the key. | Every signature is verified before it leaves the signer. | `EventTests` for the verification, code review for its place in the signer. |
+
+### Found in the new code before the release
+
+| Risk | What could have happened | Now | Proof |
+|---|---|---|---|
+| Medium | A second identity could be deleted as an “older copy”: after sealing a key, going back to 1.3.1, adding a different key there and updating again. | The app reads an unsealed key and deletes it only if it is the one being sealed, replaced or removed. A key that macOS won’t show stays. | `KeyVaultTests` |
+| Medium | A damaged stored key could reach the Secure Enclave. CryptoKit then stops the whole app, at every attempt to post. | A digest of the Enclave’s handle is compared first. | `KeyVaultTests` changes every bit of a stored key, with a simulated Enclave. |
+| Low | On a new Mac, a sealed key failed without an explanation. | The composer and Settings say what happened and how to get back to posting. | `KeyVaultTests`, `ComposerTests` |
+
+### What this does not protect against
+
+- Software that runs under your account can still watch your screen or keyboard, or replace the app itself. **Ask before every post** is the strongest setting, because the hardware then needs you for every use of the key. Read the prompt before you confirm.
+- Sealing is not a backup. If this Mac is lost, only your own copy of the key helps.
+- Swift and AppKit make copies that an app can’t control, for example while a key is typed into a field. The app overwrites its own.
+- A local build is signed ad hoc. macOS sees each build as a new app and asks again for the Keychain item. A signing certificate avoids that.
+- The tests simulate Touch ID and the password prompt. Real prompts, a second Mac and an Intel Mac were not part of this review.
+
+# Earlier review • NostrBar 1.0.0 to 1.1.0
 
 Baseline `cf28e9652dc8eb7bbd85008163071820cd781998` matched GitHub HEAD and main. The working tree under mac was clean. The installed binary identifies itself as 1.0.0 (1). Its precise source revision is unknown.
 

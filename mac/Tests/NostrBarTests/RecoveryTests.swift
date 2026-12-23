@@ -47,7 +47,7 @@ private final class ReplyRelay: RelayTransport {
 struct RecoveryTests {
     private let relay = URL(string: "wss://example.test/Case")!
     private let file = URL.temporaryDirectory.appending(path: UUID().uuidString).appending(path: "notes.json")
-    private let preferences = Preferences(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+    private let preferences = Preferences(defaults: PassingDefaults())
     private let history = OSAllocatedUnfairLock(initialState: [String]())
 
     private func service(accept: Bool, uploader: any ImageUploading = BlossomClient()) async -> AppServices {
@@ -299,7 +299,8 @@ private actor ImageHostFixture: ImageUploading {
     let fail: Bool
     init(fail: Bool = false) { self.fail = fail }
 
-    func upload(_ image: ImageAttachment, file: URL, server: URL, author: String, keys: KeyManager) async throws -> UploadedImage {
+    func upload(_ image: ImageAttachment, file: URL, server: URL, author: String, keys: KeyManager,
+                approval: Approval?) async throws -> UploadedImage {
         guard try Data(contentsOf: file).count == image.byteCount else { throw BlossomError.imageChanged }
         requests.append((server, image.sha256))
         if image.width == 80 { try await Task.sleep(for: .milliseconds(90)) }

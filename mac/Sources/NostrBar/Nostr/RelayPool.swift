@@ -15,6 +15,9 @@ struct DeliveryProgress: Equatable, Sendable {
 }
 
 /// Coordinates a small pool of relay connections and concurrent publishing.
+///
+/// A resting pool holds no sockets: the app opens them while someone writes or
+/// a note is on its way, and closes them afterwards.
 actor RelayPool {
     struct StatusEntry: Equatable, Sendable {
         let url: URL
@@ -25,15 +28,14 @@ actor RelayPool {
     private var connections: [URL: RelayConnection] = [:]
     private var observers: [UUID: AsyncStream<[StatusEntry]>.Continuation] = [:]
     private var lastStatus: [StatusEntry] = []
+    private var awake: Bool
 
-    /// Called after aggregate health changes. Set once before using the pool.
-    nonisolated(unsafe) var onAllRelaysDown: (@Sendable (Bool) -> Void)?
-
-    init(makeTransport: @escaping RelayTransportFactory = RelayWebSocket.make) {
+    init(resting: Bool = false, makeTransport: @escaping RelayTransportFactory = RelayWebSocket.make) {
+        awake = !resting
         self.makeTransport = makeTransport
     }
 
-    /// Reconciles the configured relay set: connects new, shuts down removed.
+    /// Reconciles the configured relay set: adds new, shuts down removed.
     func setRelays(_ urls: [URL]) {
         let newURLs = Set(urls.compactMap { RelayURLNormalizer.normalize($0.absoluteString) })
         for removed in Set(connections.keys).subtracting(newURLs) {
@@ -47,19 +49,26 @@ actor RelayPool {
                 Task { await self?.emitStatus() }
             }
             connections[added] = connection
-            Task { await connection.connect() }
+            if awake { Task { await connection.connect() } }
         }
         emitStatus()
     }
 
-    func connectAll() {
-        for connection in connections.values {
-            Task { await connection.connect() }
-        }
+    /// Opens every relay ahead of a post.
+    func wake() {
+        awake = true
+        for connection in connections.values { Task { await connection.wake() } }
+    }
+
+    /// Closes every relay as soon as its last answer is in.
+    func rest() {
+        awake = false
+        for connection in connections.values { Task { await connection.rest() } }
     }
 
     /// Called when the network path changes or the Mac wakes.
     func reconnectUnhealthy() {
+        guard awake else { return }
         for connection in connections.values {
             Task { await connection.reconnectNow() }
         }
@@ -98,34 +107,29 @@ actor RelayPool {
     private func emitStatus() {
         let snapshot = statusSnapshot()
         guard snapshot != lastStatus else { return }
-        let wasAllDown = allDown(lastStatus)
         lastStatus = snapshot
         for observer in observers.values { observer.yield(snapshot) }
-
-        let isAllDown = allDown(snapshot)
-        if wasAllDown != isAllDown { onAllRelaysDown?(isAllDown) }
-    }
-
-    private func allDown(_ snapshot: [StatusEntry]) -> Bool {
-        !snapshot.isEmpty && !snapshot.contains { $0.state == .connected }
     }
 
     /// Publishes to intended destinations that are still configured.
     /// Removed or invalid destinations count as unreachable.
     func publish(
-        _ event: NostrEvent, to urls: [URL], onUpdate: @escaping @Sendable (DeliveryProgress) -> Void
+        _ event: NostrEvent, to urls: [URL],
+        onResult: @escaping @Sendable (URL, RelayConnection.PublishResult) -> Void = { _, _ in },
+        onUpdate: @escaping @Sendable (DeliveryProgress) -> Void
     ) async -> DeliveryProgress {
         let targets = Set(urls.map { RelayURLNormalizer.normalize($0.absoluteString) ?? $0 })
         let message = NostrEventFactory.relayMessage(event)
 
-        return await withTaskGroup(of: RelayConnection.PublishResult.self) { group in
+        return await withTaskGroup(of: (URL, RelayConnection.PublishResult).self) { group in
             for url in targets {
-                group.addTask { await self.publish(id: event.id, message: message, to: url) }
+                group.addTask { (url, await self.publish(id: event.id, message: message, to: url)) }
             }
 
             var progress = DeliveryProgress(total: targets.count)
             onUpdate(progress)
-            for await result in group {
+            for await (url, result) in group {
+                onResult(url, result)
                 switch result {
                 case .accepted: progress.accepted += 1
                 case .rejected: progress.rejected += 1
@@ -139,7 +143,8 @@ actor RelayPool {
 
     private func publish(id: String, message: String, to url: URL) async -> RelayConnection.PublishResult {
         guard let connection = connections[url] else { return .unreachable }
-        return await connection.publish(id: id, messageJSON: message)
+        // Long enough to open a cold connection as well.
+        return await connection.publish(id: id, messageJSON: message, deadline: .seconds(8))
     }
 
     /// Compatibility entry point that returns on first acceptance. Other relays

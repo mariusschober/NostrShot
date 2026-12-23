@@ -1,29 +1,51 @@
 package com.nostrpost.app.settings
 
+import android.app.StatusBarManager
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.content.Intent
-import android.net.Uri
-import androidx.compose.ui.platform.LocalContext
+import com.nostrpost.app.BuildConfig
 import com.nostrpost.app.R
+import com.nostrpost.app.composer.QualityPicker
+import com.nostrpost.app.composer.shortKey
 import com.nostrpost.app.media.BlossomServer
-import com.nostrpost.app.ui.*
+import com.nostrpost.app.media.MediaQuality
 import com.nostrpost.app.nostr.Bech32
 import com.nostrpost.app.nostr.RelayConfig
 import com.nostrpost.app.nostr.RelayHealthStore
 import com.nostrpost.app.signing.Nip55
+import com.nostrpost.app.tile.QuickPostTileService
+import com.nostrpost.app.ui.*
+import com.nostrpost.app.widget.QuickPostWidgetReceiver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val SOURCE = "https://github.com/mariusschober/NostrShot"
 
 @Composable
 fun SettingsScreen(
@@ -39,274 +61,240 @@ fun SettingsScreen(
     onRemoveRelay: (String) -> Unit,
     onResetRelays: () -> Unit,
     onBack: () -> Unit,
-    defaultQuality: com.nostrpost.app.media.MediaQuality = com.nostrpost.app.media.MediaQuality.ADAPTIVE,
-    onQuality: (com.nostrpost.app.media.MediaQuality) -> Unit = {},
+    defaultQuality: MediaQuality = MediaQuality.ADAPTIVE,
+    onQuality: (MediaQuality) -> Unit = {},
     blossom: BlossomServer? = BlossomServer.DEFAULT,
-    onSaveBlossom: suspend (BlossomServer) -> Unit = {}
+    onSaveBlossom: suspend (BlossomServer) -> Unit = {},
+    asks: Boolean = false,
+    /** Whether the phone has a screen lock that can confirm a post. */
+    canAsk: Boolean = false,
+    onAsks: (Boolean) -> Unit = {},
+    onBackup: () -> Unit = {}
 ) {
-    var addRelayText by remember { mutableStateOf("") }
-    val normalizedRelayInput = RelayConfig.normalizeOrNull(addRelayText)
-    val relayInputError = when {
-        addRelayText.isBlank() -> null
-        normalizedRelayInput == null -> stringResource(R.string.settings_relay_invalid)
-        RelayConfig.isDuplicate(addRelayText, relays) -> stringResource(R.string.settings_relay_duplicate)
-        else -> null
+    val context = LocalContext.current
+    val npub = remember(pubkeyHex) { pubkeyHex?.let { runCatching { Bech32.toNpub(it) }.getOrNull() } }
+    Column(Modifier.page(isGround = true).scrollPage(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.widthIn(max = 620.dp).padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(26.dp)) {
+            Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                BackButton(stringResource(R.string.action_back), onBack, Modifier.offset(x = (-8).dp))
+                Text(stringResource(R.string.settings_title), Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+            }
+            You(npub, pubkeyHex, signerMode, signerPackage, protectionLevel, asks, canAsk,
+                onCopyNpub, onAsks, onBackup, onRemoveKey, onChangeSigner)
+            Relays(relays, onAddRelay, onRemoveRelay, onResetRelays)
+            Faster()
+            Group(stringResource(R.string.settings_media)) {
+                Line(stringResource(R.string.quality_title), stringResource(R.string.quality_hint)) {
+                    QualityPicker(defaultQuality, onQuality)
+                }
+                BlossomSettings(blossom, onSaveBlossom)
+            }
+            Group(stringResource(R.string.settings_about)) {
+                Line(stringResource(R.string.settings_about_version, BuildConfig.VERSION_NAME),
+                    stringResource(R.string.settings_about_body))
+                Line(stringResource(R.string.settings_source), color = MaterialTheme.colorScheme.primary,
+                    onClick = { context.open(Intent(Intent.ACTION_VIEW, Uri.parse(SOURCE))) })
+            }
+            Spacer(Modifier.height(12.dp))
+        }
     }
-    var reset by remember { mutableStateOf(false) }
-    var showRemoveConfirm by remember { mutableStateOf(false) }
-    var showChangeConfirm by remember { mutableStateOf(false) }
+}
+
+private fun Context.open(intent: Intent) {
+    try { startActivity(intent) } catch (_: Exception) {}
+}
+
+@Composable
+private fun You(
+    npub: String?, pubkeyHex: String?, signerMode: String?, signerPackage: String?, protectionLevel: String?,
+    asks: Boolean, canAsk: Boolean, onCopyNpub: (String) -> Unit, onAsks: (Boolean) -> Unit,
+    onBackup: () -> Unit, onRemoveKey: () -> Unit, onChangeSigner: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var isRemoving by remember { mutableStateOf(false) }
+    var isChanging by remember { mutableStateOf(false) }
+    Group(stringResource(R.string.settings_identity)) {
+        if (npub == null || signerMode == null) {
+            Note(stringResource(R.string.settings_not_setup), colors.error)
+            return@Group
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 18.dp, top = 8.dp, end = 10.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            KeyDisc(npub, Modifier.size(44.dp))
+            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                Text(shortKey(npub), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1,
+                    autoSize = TextAutoSize.StepBased(11.sp, MaterialTheme.typography.bodyLarge.fontSize, .5.sp))
+                Text(if (signerMode == "nip55") stringResource(R.string.settings_android_signer)
+                    else stringResource(R.string.settings_local), style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant)
+            }
+            TextButton(onClick = { onCopyNpub(npub) }) { Text(stringResource(R.string.action_copy)) }
+        }
+        if (signerMode == "nip55") {
+            Signer(signerPackage, pubkeyHex)
+            Line(stringResource(R.string.settings_change_signer), color = colors.error, onClick = { isChanging = true })
+        } else {
+            Line(stringResource(R.string.settings_asks),
+                stringResource(if (canAsk) R.string.settings_asks_help else R.string.settings_asks_none),
+                onClick = if (canAsk || asks) ({ onAsks(!asks) }) else null) {
+                Switch(asks, onCheckedChange = null, enabled = canAsk || asks)
+            }
+            Line(stringResource(R.string.settings_backup), stringResource(R.string.settings_protection,
+                protectionLevel ?: stringResource(R.string.settings_protection_unknown)), onClick = onBackup)
+            Line(stringResource(R.string.settings_remove_key), color = colors.error, onClick = { isRemoving = true })
+        }
+    }
+    if (isRemoving) AlertDialog(
+        onDismissRequest = { isRemoving = false },
+        title = { Text(stringResource(R.string.settings_remove_title)) },
+        text = { Text(stringResource(R.string.settings_remove_text)) },
+        // The safe way out is the bright one.
+        confirmButton = {
+            Button(onClick = { isRemoving = false; onBackup() }) { Text(stringResource(R.string.settings_remove_backup)) }
+        },
+        dismissButton = {
+            TextButton(onClick = { isRemoving = false; onRemoveKey() },
+                colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) {
+                Text(stringResource(R.string.settings_remove_confirm))
+            }
+        }
+    )
+    if (isChanging) AlertDialog(
+        onDismissRequest = { isChanging = false },
+        title = { Text(stringResource(R.string.settings_change_title)) },
+        text = { Text(stringResource(R.string.settings_change_text)) },
+        confirmButton = {
+            Button(onClick = { isChanging = false; onChangeSigner() }) { Text(stringResource(R.string.settings_change_confirm)) }
+        },
+        dismissButton = { TextButton(onClick = { isChanging = false }) { Text(stringResource(R.string.action_cancel)) } }
+    )
+}
+
+/** The two places to post from without opening the app first. Android asks before it adds one. */
+@Composable
+private fun Faster() {
+    val context = LocalContext.current
+    val widgets = remember { AppWidgetManager.getInstance(context)?.takeIf { it.isRequestPinAppWidgetSupported } }
+    if (widgets == null && Build.VERSION.SDK_INT < 33) return
+    val name = stringResource(R.string.app_name)
+    Group(stringResource(R.string.settings_faster)) {
+        if (widgets != null) Line(stringResource(R.string.settings_add_widget),
+            stringResource(R.string.settings_add_widget_help), onClick = {
+                widgets.requestPinAppWidget(ComponentName(context, QuickPostWidgetReceiver::class.java), null, null)
+            })
+        if (Build.VERSION.SDK_INT >= 33) Line(stringResource(R.string.settings_add_tile),
+            stringResource(R.string.settings_add_tile_help), onClick = {
+                context.getSystemService(StatusBarManager::class.java)?.requestAddTileService(
+                    ComponentName(context, QuickPostTileService::class.java), name,
+                    android.graphics.drawable.Icon.createWithResource(context, R.drawable.ic_shot), context.mainExecutor
+                ) { result ->
+                    if (result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED)
+                        Toast.makeText(context, R.string.settings_tile_there, Toast.LENGTH_SHORT).show()
+                }
+            })
+    }
+}
+
+/** Whether the signer app signs in the background, and how to allow it. */
+@Composable
+private fun Signer(signerPackage: String?, pubkeyHex: String?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var backgroundCheck by remember { mutableStateOf<String?>(null) }
     var isChecking by remember { mutableStateOf(false) }
-    val oneTapReadyText = stringResource(R.string.settings_one_tap_ready)
-    val oneTapPinText = stringResource(R.string.settings_one_tap_pin)
-    val noSignerText = stringResource(R.string.settings_no_signer_configured)
-
-    val npub = remember(pubkeyHex) {
-        try { if (pubkeyHex != null) Bech32.toNpub(pubkeyHex) else null } catch (_: Exception) { null }
+    var isReady by remember { mutableStateOf<Boolean?>(null) }
+    val name = remember(signerPackage) { signerPackage?.let { Nip55.getSignerLabel(context, it) } }
+    Line(stringResource(if (isChecking) R.string.settings_checking else R.string.settings_test_one_tap), name, onClick = {
+        if (signerPackage != null && pubkeyHex != null && !isChecking) {
+            isChecking = true
+            scope.launch {
+                isReady = withContext(Dispatchers.IO) { Nip55.isBackgroundAvailable(context, signerPackage, pubkeyHex) }
+                isChecking = false
+            }
+        }
+    })
+    when (isReady) {
+        true -> Note(stringResource(R.string.settings_one_tap_ready), MaterialTheme.colorScheme.primary)
+        false -> {
+            Note(stringResource(R.string.settings_one_tap_pin))
+            Line(stringResource(R.string.settings_open_signer), color = MaterialTheme.colorScheme.primary, onClick = {
+                signerPackage?.let { context.packageManager.getLaunchIntentForPackage(it) }?.let { context.open(it) }
+            })
+        }
+        null -> {}
     }
+}
 
-    LazyColumn(
-        modifier = Modifier.widthIn(max = 620.dp).fillMaxSize().ambientLight().safeDrawingPadding().imePadding(),
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
-    ) {
-        item {
-            Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack) { Text(stringResource(R.string.action_back)) }
-                Spacer(Modifier.weight(1f))
-                Text(stringResource(R.string.settings_title), style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold))
-                Spacer(Modifier.weight(1f))
-                Spacer(Modifier.width(64.dp)) // balance
-            }
-        }
-
-        item {
-            GlassPanel(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IdentityMark(npub.orEmpty(), Modifier.size(34.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Text(stringResource(R.string.settings_identity), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    if (signerMode == "nip55") {
-                        Text(stringResource(R.string.settings_android_signer), style = MaterialTheme.typography.bodyLarge)
-                        if (signerPackage != null) Text(signerPackage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else if (signerMode == "local") {
-                        Text(stringResource(R.string.settings_stored_securely), style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            stringResource(
-                                R.string.settings_protection,
-                                protectionLevel ?: stringResource(R.string.settings_protection_unknown)
-                            ),
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        Text(stringResource(R.string.settings_not_setup), color = MaterialTheme.colorScheme.error)
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    if (npub != null) {
-                        Text(npub, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedButton(onClick = { onCopyNpub(npub) }, modifier = Modifier.fillMaxWidth()) {
-                            Text(stringResource(R.string.settings_copy_npub))
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    if (signerMode == "nip55") {
-                        // Background signing diagnostic
-                        OutlinedButton(
-                            enabled = !isChecking,
-                            onClick = {
-                                isChecking = true
-                                backgroundCheck = null
-                                val pkg = signerPackage
-                                val hex = pubkeyHex
-                                if (pkg != null && hex != null) {
-                                    scope.launch {
-                                        val ok = withContext(Dispatchers.IO) {
-                                            Nip55.isBackgroundAvailable(context, pkg, hex)
-                                        }
-                                        backgroundCheck = if (ok) oneTapReadyText else oneTapPinText
-                                        isChecking = false
-                                    }
-                                } else {
-                                    backgroundCheck = noSignerText
-                                    isChecking = false
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                stringResource(
-                                    if (isChecking) R.string.settings_checking
-                                    else R.string.settings_test_one_tap
-                                )
-                            )
-                        }
-                        if (backgroundCheck != null) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(backgroundCheck!!, style = MaterialTheme.typography.bodySmall, color = if (backgroundCheck!!.startsWith("✓")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
-                            if (backgroundCheck!!.startsWith("✗")) {
-                                Spacer(Modifier.height(6.dp))
-                                Text(stringResource(R.string.settings_fix_help), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.height(8.dp))
-                                OutlinedButton(
-                                    onClick = {
-                                        try {
-                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("nostrsigner:"))
-                                            intent.`package` = signerPackage
-                                            context.startActivity(intent)
-                                        } catch (_: Exception) {
-                                            try { context.startActivity(Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS)) } catch (_: Exception) {}
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) { Text(stringResource(R.string.settings_open_signer)) }
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedButton(onClick = { showChangeConfirm = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text(stringResource(R.string.settings_change_signer))
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Text(stringResource(R.string.settings_device_unlock_help), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha=0.7f))
-                    } else if (signerMode == "local") {
-                        TextButton(onClick = { showRemoveConfirm = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
-                            Text(stringResource(R.string.settings_remove_key))
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            GlassPanel(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(stringResource(R.string.quality_title), style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(6.dp))
-                    com.nostrpost.app.composer.QualityPicker(defaultQuality, onQuality)
-                    Text(stringResource(R.string.quality_hint), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-
-        item { BlossomSettings(blossom, onSaveBlossom) }
-
-        item {
-            GlassPanel(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(stringResource(R.string.settings_relays), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        pluralStringResource(R.plurals.settings_relay_count, relays.size, relays.size),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(12.dp))
-                    if (relays.size == 1) Text(stringResource(R.string.relay_minimum), style = MaterialTheme.typography.bodySmall)
-                    relays.forEach { relay ->
-                        val health = RelayHealthStore.forRelay(RelayConfig.normalize(relay))
-                            ?: RelayHealthStore.forRelay(relay)
-                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(relay.substringBefore("?"), fontSize = 14.sp)
-                                if (health != null) {
-                                    Text(
-                                        health.statusText(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (health.lastError != null) MaterialTheme.colorScheme.error
-                                        else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            TextButton(enabled = relays.size > 1, onClick = { onRemoveRelay(relay) }) {
-                                Text(stringResource(R.string.action_remove), fontSize = 12.sp)
-                            }
-                        }
-                        HorizontalDivider()
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = addRelayText,
-                        onValueChange = { addRelayText = it },
-                        placeholder = { Text(stringResource(R.string.settings_relay_hint)) },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        isError = relayInputError != null,
-                        supportingText = {
-                            if (relayInputError != null) Text(relayInputError)
-                        }
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = {
-                            val v = normalizedRelayInput ?: return@Button
-                            onAddRelay(v)
-                            addRelayText = ""
-                        }, enabled = normalizedRelayInput != null && relayInputError == null) {
-                            Text(stringResource(R.string.action_add))
-                        }
-                        OutlinedButton(onClick = { reset = true }) {
-                            Text(stringResource(R.string.settings_reset_relays))
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            GlassPanel(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp)) {
-                    Text(stringResource(R.string.settings_about), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(8.dp))
-                    Text(stringResource(R.string.settings_about_version, com.nostrpost.app.BuildConfig.VERSION_NAME), style = MaterialTheme.typography.bodyMedium)
-                    Text(stringResource(R.string.settings_about_body), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            Spacer(Modifier.height(32.dp))
+@Composable
+private fun Relays(
+    relays: List<String>, onAdd: (String) -> Unit, onRemove: (String) -> Unit, onReset: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var text by remember { mutableStateOf("") }
+    var isResetting by remember { mutableStateOf(false) }
+    val address = RelayConfig.normalizeOrNull(text)
+    val isKnown = address != null && RelayConfig.isDuplicate(text, relays)
+    val problem = when {
+        text.isBlank() -> null
+        address == null -> stringResource(R.string.settings_relay_invalid)
+        isKnown -> stringResource(R.string.settings_relay_duplicate)
+        else -> null
+    }
+    val add: () -> Unit = {
+        if (address != null && !isKnown) {
+            onAdd(address)
+            text = ""
         }
     }
-
-    if (reset) {
-        AlertDialog(onDismissRequest = { reset = false },
-            title = { Text(stringResource(R.string.reset_question)) },
-            confirmButton = { TextButton(onClick = { reset = false; onResetRelays() }) {
-                Text(stringResource(R.string.settings_reset_relays))
-            } },
-            dismissButton = { TextButton(onClick = { reset = false }) { Text(stringResource(R.string.action_cancel)) } })
-    }
-
-    if (showRemoveConfirm) {
-        AlertDialog(
-            onDismissRequest = { showRemoveConfirm = false },
-            title = { Text(stringResource(R.string.settings_remove_title)) },
-            text = { Text(stringResource(R.string.settings_remove_text)) },
-            confirmButton = {
-                Button(onClick = { showRemoveConfirm = false; onRemoveKey() }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) {
-                    Text(stringResource(R.string.settings_remove_confirm))
+    Group(stringResource(R.string.settings_relays)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Lights(List(relays.size) { 1f }, Modifier.size(44.dp))
+            Column(Modifier.padding(start = 14.dp)) {
+                Text(pluralStringResource(R.plurals.settings_relay_count, relays.size, relays.size),
+                    style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(stringResource(R.string.settings_relays_help), style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant)
+            }
+        }
+        relays.forEach { relay ->
+            val health = RelayHealthStore.forRelay(RelayConfig.normalize(relay)) ?: RelayHealthStore.forRelay(relay)
+            // A private relay can carry its password after the question mark.
+            Line(relay.substringBefore("?").removePrefix("wss://"), health?.statusText()) {
+                val address = relay.substringBefore("?").removePrefix("wss://")
+                IconButton(enabled = relays.size > 1, onClick = { onRemove(relay) }) {
+                    Icon(painterResource(R.drawable.quick_close), stringResource(R.string.settings_remove_relay, address),
+                        Modifier.size(20.dp), tint = if (relays.size > 1) colors.onSurfaceVariant else colors.outlineVariant)
                 }
+            }
+        }
+        if (relays.size == 1) Note(stringResource(R.string.relay_minimum))
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it },
+            placeholder = { Text(stringResource(R.string.settings_relay_hint)) },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+            singleLine = true,
+            shape = RoundedCornerShape(20.dp),
+            colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = colors.outlineVariant),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { add() }),
+            trailingIcon = {
+                TextButton(onClick = add, enabled = address != null && !isKnown) { Text(stringResource(R.string.action_add)) }
             },
-            dismissButton = { TextButton(onClick = { showRemoveConfirm = false }) {
-                        Text(stringResource(R.string.action_cancel))
-                    } }
+            isError = problem != null,
+            supportingText = if (problem == null) null else ({ Text(problem) })
         )
+        if (relays.toSet() != RelayConfig.DEFAULT_RELAYS.toSet())
+            Line(stringResource(R.string.settings_reset_relays), color = colors.primary, onClick = { isResetting = true })
     }
-
-    if (showChangeConfirm) {
-        AlertDialog(
-            onDismissRequest = { showChangeConfirm = false },
-            title = { Text(stringResource(R.string.settings_change_title)) },
-            text = { Text(stringResource(R.string.settings_change_text)) },
-            confirmButton = {
-                Button(onClick = { showChangeConfirm = false; onChangeSigner() }) {
-                    Text(stringResource(R.string.settings_change_confirm))
-                }
-            },
-            dismissButton = { TextButton(onClick = { showChangeConfirm = false }) {
-                        Text(stringResource(R.string.action_cancel))
-                    } }
-        )
-    }
+    if (isResetting) AlertDialog(
+        onDismissRequest = { isResetting = false },
+        title = { Text(stringResource(R.string.reset_question)) },
+        confirmButton = {
+            Button(onClick = { isResetting = false; onReset() }) { Text(stringResource(R.string.settings_reset_relays)) }
+        },
+        dismissButton = { TextButton(onClick = { isResetting = false }) { Text(stringResource(R.string.action_cancel)) } }
+    )
 }

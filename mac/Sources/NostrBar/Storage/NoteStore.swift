@@ -51,6 +51,8 @@ final class NoteStore {
         do {
             state = try JSONDecoder().decode(State.self, from: Data(contentsOf: file))
             self.legacy = nil
+            PrivateFile.restrict([file], permissions: 0o600)
+            PrivateFile.restrict([root, files.folder], permissions: 0o700)
             let referenced = (state.images ?? []) + (state.uploads ?? []).flatMap(\.images)
             files.cleanOrphans(keeping: Set(referenced.map(\.id)))
         } catch CocoaError.fileReadNoSuchFile {
@@ -122,9 +124,7 @@ final class NoteStore {
         guard !unreadable else { throw Failure.unreadable }
         guard next != state else { return }
         if let file {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
-                withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try JSONEncoder().encode(next).write(to: file, options: .atomic)
+            try PrivateFile.write(JSONEncoder().encode(next), to: file)
         }
         state = next
         legacy?.clearDraft()

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import os
 import Testing
 
@@ -173,6 +174,7 @@ private final class SocketFixture: Sendable {
     }
 
     var totalSent: Int { sockets.withLock { $0.reduce(0) { $0 + $1.sentCount } } }
+    var count: Int { sockets.withLock { $0.count } }
 
     func make(_: URL, _ onOpen: @escaping @Sendable () -> Void,
               _ onClose: @escaping @Sendable () -> Void) -> any RelayTransport {
@@ -243,5 +245,164 @@ private final class FakeSocket: RelayTransport, Sendable {
 
     func ping(completion: @escaping @Sendable (Bool) -> Void) {
         if let pong { completion(pong) }
+    }
+}
+
+/// Relays connect while someone writes or a note is on its way, and at no other time.
+extension RelayTransportTests {
+    private var signed: NostrEvent { event }
+
+    private func settle(_ condition: @Sendable () async -> Bool) async throws {
+        let until = ContinuousClock.now + .seconds(2)
+        while await !condition(), ContinuousClock.now < until { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(await condition())
+    }
+
+    @Test func aRestingPoolOpensNothingUntilItIsNeeded() async throws {
+        let sockets = SocketFixture(reply: Self.accepted)
+        let pool = RelayPool(resting: true, makeTransport: sockets.make)
+        await pool.setRelays([url])
+        await pool.reconnectUnhealthy()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(sockets.count == 0)
+
+        await pool.wake()
+        try await settle { await pool.statusSnapshot().first?.state == .connected }
+        #expect(sockets.count == 1)
+        await pool.rest()
+        try await settle { await pool.statusSnapshot().first?.state == .disconnected }
+
+        // A publish may still open a relay that rests, and the relay closes again afterwards.
+        let progress = await pool.publish(signed, to: [url]) { _ in }
+        #expect(progress == DeliveryProgress(accepted: 1, total: 1))
+        try await settle { await pool.statusSnapshot().first?.state == .disconnected }
+        #expect(sockets.count == 2)
+        await pool.shutdownAll()
+    }
+
+    /// The same with real sockets, counted by the relay and not by the app.
+    @Test func restingClosesTheRealSocketAndLeavesItClosed() async throws {
+        let relay = try await LocalRelay()
+        let pool = RelayPool(resting: true) { _, open, close in RelayWebSocket.make(relay.url, open, close) }
+        await pool.setRelays([url])
+        await pool.wake()
+        try await settle { await pool.statusSnapshot().first?.state == .connected && relay.connected == 1 }
+        let progress = await pool.publish(signed, to: [url]) { _ in }
+        #expect(progress == DeliveryProgress(accepted: 1, total: 1))
+        #expect(relay.notes == [NostrEventFactory.relayMessage(signed)])
+
+        await pool.rest()
+        try await settle { relay.connected == 0 }
+        // Longer than the first pause before a lost relay is tried again.
+        try await Task.sleep(for: .seconds(2))
+        #expect(relay.opened == 1)
+        await pool.shutdownAll()
+        relay.stop()
+    }
+
+    @Test func restingWaitsForTheAnswer() async throws {
+        let sockets = SocketFixture()
+        let connection = RelayConnection(url: url, makeTransport: sockets.make)
+        let result = Task { await connection.publish(id: event.id, messageJSON: "event", deadline: .seconds(30)) }
+        var creation = sockets.created.makeAsyncIterator()
+        let socket = try #require(await creation.next())
+        var sent = socket.sent.makeAsyncIterator()
+        #expect(await sent.next() == "event")
+        await connection.rest()
+        #expect(connection.state == .connected)
+        socket.deliver(Self.accepted)
+        #expect(await result.value == .accepted("saved"))
+        try await settle { connection.state == .disconnected }
+        await connection.shutdown()
+    }
+
+    @Test func aFailedOpeningTriesAgainWithinTheDeadline() async throws {
+        let sockets = SocketFixture(reply: Self.accepted, openOnStart: false)
+        let connection = RelayConnection(url: url, makeTransport: sockets.make)
+        let result = Task { await connection.publish(id: event.id, messageJSON: "event", deadline: .seconds(5)) }
+        var creation = sockets.created.makeAsyncIterator()
+        try #require(await creation.next()).close()
+        let second = try #require(await creation.next())
+        second.open()
+        #expect(await result.value == .accepted("saved"))
+        #expect(second.sentCount == 1)
+        await connection.shutdown()
+    }
+
+    @Test func wakingLeavesAnOpeningInProgressAlone() async throws {
+        let sockets = SocketFixture(openOnStart: false)
+        let connection = RelayConnection(url: url, makeTransport: sockets.make)
+        await connection.wake()
+        await connection.wake()
+        #expect(sockets.count == 1)
+        #expect(connection.state == .connecting)
+        await connection.shutdown()
+    }
+
+    @Test func namesEachRelayThatAnswered() async throws {
+        let sockets = SocketFixture(reply: Self.rejected)
+        let pool = RelayPool(makeTransport: sockets.make)
+        await pool.setRelays([url])
+        let answers = OSAllocatedUnfairLock(initialState: [URL: RelayConnection.PublishResult]())
+        _ = await pool.publish(signed, to: [url], onResult: { url, result in
+            answers.withLock { $0[url] = result }
+        }) { _ in }
+        #expect(answers.withLock { $0 } == [url: .rejected("blocked")])
+        await pool.shutdownAll()
+    }
+}
+
+/// A relay inside the test that saves every note. Only this Mac can reach it.
+private final class LocalRelay: Sendable {
+    private struct Log {
+        var opened = 0, connected = 0
+        var notes: [String] = []
+    }
+
+    let url: URL
+    private let listener: NWListener
+    private let log = OSAllocatedUnfairLock(initialState: Log())
+
+    var opened: Int { log.withLock { $0.opened } }
+    var connected: Int { log.withLock { $0.connected } }
+    var notes: [String] { log.withLock { $0.notes } }
+
+    init() async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        parameters.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+        let listener = try NWListener(using: parameters)
+        let queue = DispatchQueue(label: "local-relay")
+        let (states, state) = AsyncStream<NWListener.State>.makeStream()
+        listener.stateUpdateHandler = { state.yield($0) }
+        listener.newConnectionHandler = { [log] connection in
+            log.withLock { $0.opened += 1; $0.connected += 1 }
+            connection.start(queue: queue)
+            Self.answer(connection, log)
+        }
+        listener.start(queue: queue)
+        for await state in states {
+            if case .ready = state { break }
+            if case .failed(let error) = state { throw error }
+        }
+        self.listener = listener
+        url = URL(string: "ws://127.0.0.1:\(try #require(listener.port).rawValue)")!
+    }
+
+    func stop() { listener.cancel() }
+
+    private static func answer(_ connection: NWConnection, _ log: OSAllocatedUnfairLock<Log>) {
+        connection.receiveMessage { data, context, _, _ in
+            let frame = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+            guard let data, frame?.opcode == .text else {
+                connection.cancel()
+                log.withLock { $0.connected -= 1 }
+                return
+            }
+            log.withLock { $0.notes.append(String(decoding: data, as: UTF8.self)) }
+            let saved = NWConnection.ContentContext(identifier: "saved", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
+            connection.send(content: Data(#"["OK","test-id",true,"saved"]"#.utf8), contentContext: saved, completion: .idempotent)
+            answer(connection, log)
+        }
     }
 }

@@ -25,6 +25,12 @@ enum Nip19 {
         return try? Bech32.encode(hrp: "nevent", data: tlv)
     }
 
+    /// A web page for the note that opens for everyone, with or without a Nostr app.
+    /// Building it contacts nobody.
+    static func webLink(to event: NostrEvent) -> String? {
+        nevent(eventIDHex: event.id, authorHex: event.pubkey, kind: event.kind).map { "https://njump.me/" + $0 }
+    }
+
     /// Decodes a `nevent1…` string back into its TLV fields (used by tests).
     static func decodeNevent(_ input: String) -> (id: [UInt8], author: [UInt8]?, kind: Int?)? {
         guard let decoded = try? Bech32.decode(input), decoded.hrp == "nevent" else { return nil }

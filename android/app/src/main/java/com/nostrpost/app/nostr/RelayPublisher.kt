@@ -12,6 +12,9 @@ import kotlin.coroutines.resume
 sealed class RelayAttempt {
     abstract val relay: String
 
+    /** The relay has the note now, whether it is new there or was already stored. */
+    val isDelivered: Boolean get() = this is Accepted || this is Rejected && isDuplicate
+
     data class Accepted(override val relay: String) : RelayAttempt()
 
     data class Rejected(
@@ -83,91 +86,96 @@ class RelayPublisher internal constructor(
         this(OkHttpRelayTransport(), networkAvailable)
 
     /**
-     * Publish concurrently to all relays and return success as soon as at least one relay
-     * acknowledges the exact event id with `OK true`. All per-relay reasons are aggregated so the
-     * UI can explain *why* a publish failed instead of showing a generic timeout.
+     * Outlives the screen that asked. The person is done as soon as one relay has the note, but
+     * the other relays they chose must still get it.
      */
-    suspend fun publish(signed: SignedEvent, relays: List<String>, timeoutMs: Long = 8000): PublishResult =
-        coroutineScope {
-            if (relays.isEmpty()) {
-                return@coroutineScope PublishResult(false, null, "No relays configured")
-            }
-            if (!networkAvailable()) {
-                return@coroutineScope PublishResult(
-                    success = false,
-                    relay = null,
-                    error = "You're offline — your draft is saved. Publish again when you're back online.",
-                    retryable = true
-                )
-            }
+    private val delivery = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-            val payload = "[\"EVENT\",${signed.toJson()}]"
+    fun isOnline() = networkAvailable()
 
-            val targets = relays.map { RelayConfig.normalizeOrNull(it) ?: it }.distinct()
-            val results = Channel<RelayAttempt>(targets.size)
-            val jobs = targets.map { relay ->
-                launch(Dispatchers.IO) {
-                    val started = System.nanoTime()
-                    val attempt = try {
-                        if (!RelayConfig.isValidRelayUrl(relay)) {
-                            RelayAttempt.Unreachable(relay, "Invalid relay URL")
-                        } else {
-                            withTimeoutOrNull(timeoutMs) {
-                                publishToRelay(relay, signed.id, payload)
-                            } ?: RelayAttempt.Timeout(relay)
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        RelayAttempt.Unreachable(relay)
-                    }
-                    val elapsed = (System.nanoTime() - started) / 1_000_000
-                    when (attempt) {
-                        is RelayAttempt.Accepted -> RelayHealthStore.recordSuccess(relay, elapsed)
-                        is RelayAttempt.Rejected -> if (attempt.isDuplicate) {
-                            RelayHealthStore.recordSuccess(relay, elapsed)
-                        } else RelayHealthStore.recordFailure(relay, attempt.reason.ifBlank { "rejected" })
-                        is RelayAttempt.Timeout -> RelayHealthStore.recordFailure(relay, "timed out")
-                        is RelayAttempt.Unreachable -> RelayHealthStore.recordFailure(relay, "unreachable")
-                    }
-                    results.send(attempt)
-                }
-            }
+    companion object {
+        const val OFFLINE = "You’re offline. Your draft is saved, so publish again once you’re back online."
 
-            val snapshot = mutableListOf<RelayAttempt>()
-            try {
-                while (snapshot.size < targets.size) {
-                    val attempt = results.receive()
-                    snapshot.add(attempt)
-                    if (attempt is RelayAttempt.Accepted ||
-                        (attempt is RelayAttempt.Rejected && attempt.isDuplicate)) break
-                }
-            } finally {
-                jobs.forEach { it.cancel() }
-            }
-            // Cancelled siblings have no outcome. They did not time out.
-            val firstSuccess = snapshot.filterIsInstance<RelayAttempt.Accepted>().firstOrNull()?.relay
-            val failures = snapshot.filterNot { it is RelayAttempt.Accepted || (it is RelayAttempt.Rejected && it.isDuplicate) }.map { it.toFailure() }
-            val duplicate = snapshot.filterIsInstance<RelayAttempt.Rejected>().firstOrNull { it.isDuplicate }
+        /** The relays a note really goes to, in the order in which [publish] reports them. */
+        fun targets(relays: List<String>): List<String> =
+            relays.map { RelayConfig.normalizeOrNull(it) ?: it }.distinct()
+    }
 
-            when {
-                firstSuccess != null -> PublishResult(true, firstSuccess, null, failures)
-                duplicate != null -> PublishResult(
-                    success = true,
-                    relay = duplicate.relay,
-                    error = null,
-                    failures = failures,
-                    alreadyPublished = true
-                )
-                else -> PublishResult(
-                    success = false,
-                    relay = null,
-                    error = PublishErrorFormatter.message(failures),
-                    failures = failures,
-                    retryable = true
-                )
+    /**
+     * Sends the note to all relays at once and returns when the first one acknowledges the exact
+     * event id with `OK true`. The rest keep going, each until it answers or runs out of time.
+     *
+     * If no relay takes the note, the result explains why. If the caller is cancelled before any
+     * relay has the note, nothing more is sent.
+     *
+     * @param onAnswer called once for each relay from a background thread, also after the return.
+     */
+    suspend fun publish(
+        signed: SignedEvent,
+        relays: List<String>,
+        timeoutMs: Long = 8000,
+        onAnswer: (RelayAttempt) -> Unit = {}
+    ): PublishResult {
+        if (relays.isEmpty()) return PublishResult(false, null, "No relays configured")
+        if (!networkAvailable()) {
+            return PublishResult(
+                success = false,
+                relay = null,
+                error = OFFLINE,
+                retryable = true
+            )
+        }
+
+        val payload = "[\"EVENT\",${signed.toJson()}]"
+        val targets = targets(relays)
+        val answers = Channel<RelayAttempt>(targets.size) // room for all, so nobody waits for the reader
+        val jobs = targets.map { relay ->
+            delivery.launch {
+                val attempt = send(relay, signed.id, payload, timeoutMs)
+                onAnswer(attempt)
+                answers.send(attempt)
             }
         }
+
+        val heard = mutableListOf<RelayAttempt>()
+        try {
+            while (heard.size < targets.size && heard.none { it.isDelivered }) heard += answers.receive()
+        } finally {
+            if (heard.none { it.isDelivered }) jobs.forEach { it.cancel() }
+        }
+
+        val delivered = heard.firstOrNull { it.isDelivered }
+        val failures = heard.filterNot { it.isDelivered }.map { it.toFailure() }
+        return PublishResult(
+            success = delivered != null,
+            relay = delivered?.relay,
+            error = if (delivered == null) PublishErrorFormatter.message(failures) else null,
+            failures = failures,
+            alreadyPublished = delivered is RelayAttempt.Rejected
+        )
+    }
+
+    private suspend fun send(relay: String, eventId: String, payload: String, timeoutMs: Long): RelayAttempt {
+        val started = System.nanoTime()
+        val attempt = try {
+            if (!RelayConfig.isValidRelayUrl(relay)) RelayAttempt.Unreachable(relay, "Invalid relay URL")
+            else withTimeoutOrNull(timeoutMs) { publishToRelay(relay, eventId, payload) }
+                ?: RelayAttempt.Timeout(relay)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            RelayAttempt.Unreachable(relay)
+        }
+        val elapsed = (System.nanoTime() - started) / 1_000_000
+        when {
+            attempt.isDelivered -> RelayHealthStore.recordSuccess(relay, elapsed)
+            attempt is RelayAttempt.Rejected ->
+                RelayHealthStore.recordFailure(relay, attempt.reason.ifBlank { "rejected" })
+            attempt is RelayAttempt.Timeout -> RelayHealthStore.recordFailure(relay, "timed out")
+            else -> RelayHealthStore.recordFailure(relay, "unreachable")
+        }
+        return attempt
+    }
 
     private suspend fun publishToRelay(
         relayUrl: String,
@@ -175,7 +183,8 @@ class RelayPublisher internal constructor(
         payload: String
     ): RelayAttempt = suspendCancellableCoroutine { cont ->
         val finished = AtomicBoolean(false)
-        var socket: RelaySocket? = null
+        // A note is only sent on an open socket, so this is set before any answer can arrive.
+        var opened: RelaySocket? = null
 
         // Exactly-once completion: onMessage/onFailure/onClosed/timeout can race on different
         // OkHttp threads. Only the first outcome may resume this continuation.
@@ -186,6 +195,7 @@ class RelayPublisher internal constructor(
 
         val listener = object : RelaySocketListener {
             override fun onOpen(socket: RelaySocket) {
+                opened = socket
                 try {
                     if (!socket.send(payload)) {
                         finish(RelayAttempt.Unreachable(relayUrl))
@@ -202,10 +212,10 @@ class RelayPublisher internal constructor(
                 if (!ok.id.equals(expectedId, ignoreCase = true)) return
                 if (ok.accepted) {
                     finish(RelayAttempt.Accepted(relayUrl))
-                    try { socket?.close(1000, "done") } catch (_: Exception) {}
+                    try { opened?.close(1000, "done") } catch (_: Exception) {}
                 } else {
                     finish(RelayAttempt.Rejected(relayUrl, ok.reason))
-                    try { socket?.close(1000, "rejected") } catch (_: Exception) {}
+                    try { opened?.close(1000, "rejected") } catch (_: Exception) {}
                 }
             }
 
@@ -229,7 +239,7 @@ class RelayPublisher internal constructor(
             }
         }
 
-        socket = try {
+        val socket = try {
             transport.open(relayUrl, listener)
         } catch (e: Exception) {
             finish(RelayAttempt.Unreachable(relayUrl, e.message))
@@ -249,27 +259,24 @@ private fun RelayAttempt.toFailure(): RelayFailure = when (this) {
     is RelayAttempt.Accepted -> RelayFailure(relay, "accepted", RelayFailure.Kind.UNREACHABLE)
 }
 
-/** Turns per-relay attempts into one actionable sentence. */
+/** Says in plain words why no relay has the note. */
 object PublishErrorFormatter {
 
     fun message(failures: List<RelayFailure>): String {
-        if (failures.isEmpty()) return "Couldn't publish — no relay answered. Your post is still here."
-        val rejected = failures.filter { it.kind == RelayFailure.Kind.REJECTED }
-        if (rejected.isNotEmpty()) {
-            val first = rejected.first()
-            val host = hostOf(first.relay)
-            val detail = if (rejected.size > 1) " (+${rejected.size - 1} more)" else ""
-            return "Relay $host rejected the post: ${first.reason}$detail"
+        val refused = failures.filter { it.kind == RelayFailure.Kind.REJECTED }
+        if (refused.isNotEmpty()) {
+            val first = refused.first()
+            return "${hostOf(first.relay)} refused your note: “${first.reason}”" + when (val others = refused.size - 1) {
+                0 -> ""
+                1 -> " One more relay refused it too."
+                else -> " $others more relays refused it too."
+            }
         }
-        val timedOut = failures.count { it.kind == RelayFailure.Kind.TIMEOUT }
-        val unreachable = failures.count { it.kind == RelayFailure.Kind.UNREACHABLE }
-        return buildString {
-            append("Couldn't reach a relay (")
-            if (timedOut > 0) append("$timedOut timed out")
-            if (timedOut > 0 && unreachable > 0) append(", ")
-            if (unreachable > 0) append("$unreachable unreachable")
-            append("). Your post is still here.")
-        }
+        // The note may have arrived and only the answer got lost. A retry sends the same event again.
+        if (failures.any { it.kind == RelayFailure.Kind.TIMEOUT })
+            return "No relay confirmed your note in time. Trying again is safe, because it can’t appear twice."
+        return if (failures.size == 1) "Couldn’t reach ${hostOf(failures.first().relay)}. Your note is still here."
+            else "Couldn’t reach any of your relays. Your note is still here."
     }
 
     internal fun hostOf(url: String): String = try {

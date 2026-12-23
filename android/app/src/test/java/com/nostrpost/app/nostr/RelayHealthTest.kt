@@ -44,7 +44,7 @@ class RelayHealthTest {
         RelayHealthStore.recordSuccess("wss://relay.example.com", 42)
         var health = RelayHealthStore.forRelay("wss://relay.example.com")!!
         assertEquals(42L, health.lastLatencyMs)
-        assertTrue(health.statusText().contains("last OK"))
+        assertEquals("Took your note just now in 42 ms", health.statusText())
         assertEquals(null, health.lastError)
 
         RelayHealthStore.recordFailure("wss://relay.example.com", "timed out")
@@ -57,6 +57,6 @@ class RelayHealthTest {
 
     @Test
     fun statusTextHandlesNoAttempt() {
-        assertEquals("no attempt yet", RelayHealth("wss://new.example.com").statusText())
+        assertEquals("Not used yet", RelayHealth("wss://new.example.com").statusText())
     }
 }

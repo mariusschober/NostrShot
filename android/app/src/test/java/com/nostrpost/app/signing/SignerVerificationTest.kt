@@ -54,6 +54,6 @@ class SignerVerificationTest {
     fun unsignedResponseWithoutSignatureIsRejected() {
         val signed = sign(expected).copy(sig = "00".repeat(64))
         val error = SignerVerification.errorFor(signed, expected, null)
-        assertEquals("Signer returned an invalid event", error)
+        assertEquals("The signature from your signer app isn’t valid. Nothing was sent.", error)
     }
 }

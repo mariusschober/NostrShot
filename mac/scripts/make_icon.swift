@@ -1,117 +1,131 @@
-// Generates build/AppIcon.icns from a programmatically drawn icon.
-// The packaging script prepends ShotMark.swift so the menu and app share one vector.
+// Draws every icon from ShotMark.swift, so no surface can drift from another.
+//
+//   scripts/make_icon.sh            writes Resources/AppIcon.icon and AppIcon.icns
+//
+// AppIcon.icon is an ordinary Icon Composer document: macOS 26 and later light
+// its layers as Liquid Glass and derive the dark, clear and tinted versions.
 import AppKit
+import CoreImage
 
-let outputDir = CommandLine.arguments.count > 1
-    ? CommandLine.arguments[1]
-    : "build/icon.iconset"
+let output = URL(fileURLWithPath: CommandLine.arguments[1])
+let side: CGFloat = 1024
+let night: (top: UInt32, bottom: UInt32) = (0x4A22B8, 0x0B0520)
 
-func renderIcon(size: Int) -> NSBitmapImageRep {
-    let rep = NSBitmapImageRep(
-        bitmapDataPlanes: nil,
-        pixelsWide: size,
-        pixelsHigh: size,
-        bitsPerSample: 8,
-        samplesPerPixel: 4,
-        hasAlpha: true,
-        isPlanar: false,
-        colorSpaceName: .deviceRGB,
-        bytesPerRow: 0,
-        bitsPerPixel: 0
-    )!
-    rep.size = NSSize(width: size, height: size)
+func number(_ value: CGFloat) -> String { String(format: "%.2f", value) }
 
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    let s = CGFloat(size)
-
-    let rect = NSRect(x: s * 0.095, y: s * 0.095, width: s * 0.81, height: s * 0.81)
-    let radius = rect.width * 0.225
-    let shape = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-    let cg = NSGraphicsContext.current!.cgContext
-    cg.saveGState()
-    cg.setShadow(offset: CGSize(width: 0, height: -s * 0.019), blur: s * 0.033,
-                 color: NSColor.black.withAlphaComponent(0.27).cgColor)
-    NSColor.black.setFill()
-    shape.fill()
-    cg.restoreGState()
-    shape.addClip()
-
-    func violet(_ rgb: Int) -> NSColor {
-        NSColor(srgbRed: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
-                blue: CGFloat(rgb & 255) / 255, alpha: 1)
+func svgPath(_ path: CGPath) -> String {
+    var out = ""
+    path.applyWithBlock { pointer in
+        let element = pointer.pointee, p = element.points
+        func add(_ command: String, _ count: Int) {
+            out += command + (0..<count).map { number(p[$0].x) + "," + number(p[$0].y) }.joined(separator: " ")
+        }
+        switch element.type {
+        case .moveToPoint: add("M", 1)
+        case .addLineToPoint: add("L", 1)
+        case .addQuadCurveToPoint: add("Q", 2)
+        case .addCurveToPoint: add("C", 3)
+        case .closeSubpath: out += "Z"
+        @unknown default: break
+        }
     }
-    let gradient = NSGradient(colors: [0xAFABFF, 0x7954FF, 0x5237E5, 0x241795].map(violet))!
-    gradient.draw(in: shape, angle: -58)
-    func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
-        NSPoint(x: rect.minX + x * rect.width, y: rect.maxY - y * rect.height)
-    }
-    let sheen = NSBezierPath()
-    sheen.move(to: point(0, 0.64))
-    sheen.curve(to: point(1, 0.08), controlPoint1: point(0.32, 0.26), controlPoint2: point(0.67, 0.32))
-    sheen.line(to: point(1, 0))
-    sheen.line(to: point(0, 0))
-    sheen.close()
-    NSGradient(starting: .white.withAlphaComponent(0.39), ending: .white.withAlphaComponent(0.03))!
-        .draw(in: sheen, angle: -60)
-    let reflection = NSBezierPath()
-    reflection.move(to: point(0.12, 1))
-    reflection.curve(to: point(1, 0.47), controlPoint1: point(0.54, 0.91), controlPoint2: point(0.79, 0.84))
-    reflection.line(to: point(1, 1))
-    reflection.close()
-    violet(0x54BAFF).withAlphaComponent(0.19).setFill()
-    reflection.fill()
-    shape.lineWidth = s * 0.008
-    NSColor.white.withAlphaComponent(0.35).setStroke()
-    shape.stroke()
-    let margin = rect.width * (size <= 32 ? 0.135 : 0.166)
-    cg.addPath(ShotMark.outline(in: rect.insetBy(dx: margin, dy: margin), flipped: false))
-    cg.setShadow(offset: CGSize(width: 0, height: -s * 0.009), blur: s * 0.017,
-                 color: violet(0x312498).withAlphaComponent(0.34).cgColor)
-    cg.setFillColor(NSColor.white.cgColor)
-    cg.fillPath()
-
-    NSGraphicsContext.restoreGraphicsState()
-    return rep
+    return out
 }
 
-try? FileManager.default.createDirectory(atPath: outputDir, withIntermediateDirectories: true)
+func hex(_ value: UInt32) -> String { String(format: "#%06X", value) }
 
-let entries: [(name: String, size: Int)] = [
-    ("icon_16x16.png", 16),
-    ("icon_16x16@2x.png", 32),
-    ("icon_32x32.png", 32),
-    ("icon_32x32@2x.png", 64),
-    ("icon_128x128.png", 128),
-    ("icon_128x128@2x.png", 256),
-    ("icon_256x256.png", 256),
-    ("icon_256x256@2x.png", 512),
-    ("icon_512x512.png", 512),
-    ("icon_512x512@2x.png", 1024),
+func srgb(_ value: UInt32) -> String {
+    let parts = [value >> 16 & 0xFF, value >> 8 & 0xFF, value & 0xFF].map { String(format: "%.5f", Double($0) / 255) }
+    return "srgb:" + parts.joined(separator: ",") + ",1.00000"
+}
+
+func svg(_ body: String) -> Data {
+    let open = #"<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">"#
+    return Data((open + body + "</svg>\n").utf8)
+}
+
+func shape(_ path: CGPath, fill: String) -> String {
+    "<path fill=\"\(fill)\" d=\"\(svgPath(path))\"/>"
+}
+
+/// SVG counts y downwards. The leader points into the corner, so the mark sits
+/// slightly towards the point it starts from.
+let place = ShotMark.fit(ShotMark.full, into: CGRect(x: 158, y: 168, width: 696, height: 696), flipped: true)
+
+func placed(_ path: CGPath) -> CGPath {
+    var transform = place
+    return path.copy(using: &transform)!
+}
+
+let assets = output.appending(path: "Assets")
+try? FileManager.default.removeItem(at: output)
+try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+
+// The dark version would paint a white layer in the background colour, and the
+// point everything starts from would disappear. Keep it white there too.
+var layers: [[String: Any]] = [[
+    "image-name": "you.svg", "name": "you", "glass": true,
+    "fill-specializations": [["value": "automatic"], ["appearance": "dark", "value": ["solid": srgb(0xFFFFFF)]]],
+]]
+try svg(shape(placed(ShotMark.full.dot), fill: hex(0xFFFFFF)))
+    .write(to: assets.appending(path: "you.svg"))
+
+for (index, light) in ShotMark.full.lights.enumerated() {
+    let axis = ShotMark.axis(light)
+    let from = axis.tail.applying(place)
+    let end = CGPoint(x: axis.tip.x + (axis.tip.x - axis.tail.x) * 0.05, y: axis.tip.y + (axis.tip.y - axis.tail.y) * 0.05)
+    let to = end.applying(place)
+    let name = "light\(index + 1)"
+    let gradient = """
+    <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="\(number(from.x))" y1="\(number(from.y))" \
+    x2="\(number(to.x))" y2="\(number(to.y))"><stop offset="0" stop-color="\(hex(light.tail))" stop-opacity="0.85"/>\
+    <stop offset="0.55" stop-color="\(hex(light.tail))"/><stop offset="0.9" stop-color="\(hex(light.body))"/>\
+    <stop offset="1" stop-color="#FFFFFF"/></linearGradient></defs>
+    """
+    try svg(gradient + shape(placed(ShotMark.path(light)), fill: "url(#g)"))
+        .write(to: assets.appending(path: name + ".svg"))
+    layers.append(["image-name": name + ".svg", "name": name, "glass": true])
+}
+
+// The light that falls on the glass behind the mark. It is blurred, so a
+// quarter of the resolution is enough.
+let small = 256
+let context = CGContext(data: nil, width: small, height: small, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+context.translateBy(x: 0, y: CGFloat(small))
+context.scaleBy(x: CGFloat(small) / side, y: -CGFloat(small) / side)
+for light in ShotMark.full.lights {
+    context.addPath(placed(ShotMark.path(light)))
+    context.setFillColor(ShotMark.color(light.tail))
+    context.fillPath()
+}
+let sharp = CIImage(cgImage: context.makeImage()!)
+let soft = sharp.applyingGaussianBlur(sigma: 11.5).cropped(to: sharp.extent)
+let glow = CIContext().createCGImage(soft, from: sharp.extent)!
+try NSBitmapImageRep(cgImage: glow).representation(using: .png, properties: [:])!
+    .write(to: assets.appending(path: "glow.png"))
+
+let document: [String: Any] = [
+    "fill": [
+        "linear-gradient": [srgb(night.top), srgb(night.bottom)],
+        "orientation": ["start": ["x": 0.0, "y": 1.0], "stop": ["x": 0.85, "y": 0.05]],
+    ],
+    "groups": [
+        [
+            "layers": layers, "lighting": "individual", "specular": true,
+            "shadow": ["kind": "none", "opacity": 0.5],
+            "translucency": ["enabled": true, "value": 0.16], "blur-material": NSNull(),
+        ],
+        [
+            "layers": [["image-name": "glow.png", "name": "glow", "glass": false, "opacity": 0.9,
+                        "position": ["scale": 4, "translation-in-points": [0, 0]]]],
+            "specular": false, "shadow": ["kind": "none", "opacity": 0.5],
+            "translucency": ["enabled": false, "value": 0.5],
+        ],
+    ],
+    "supported-platforms": ["squares": ["macOS", "iOS"]],
 ]
-
-for entry in entries {
-    let rep = renderIcon(size: entry.size)
-    guard let data = rep.representation(using: .png, properties: [:]) else {
-        FileHandle.standardError.write("failed to render \(entry.name)\n".data(using: .utf8)!)
-        continue
-    }
-    try data.write(to: URL(fileURLWithPath: "\(outputDir)/\(entry.name)"))
-}
-print("iconset written to \(outputDir)")
-
-// Modern ICNS entries store PNGs. Keep both standard and Retina representations,
-// including the sizes that share a pixel count but have different point sizes.
-if CommandLine.arguments.count > 2 {
-    func chunk(_ kind: String, _ bytes: Data) -> Data {
-        var length = UInt32(bytes.count + 8).bigEndian
-        return Data(kind.utf8) + withUnsafeBytes(of: &length) { Data($0) } + bytes
-    }
-    let kinds = ["icp4", "ic11", "icp5", "ic12", "ic07", "ic13", "ic08", "ic14", "ic09", "ic10"]
-    var body = Data()
-    for (kind, entry) in zip(kinds, entries) {
-        let data = try Data(contentsOf: URL(fileURLWithPath: outputDir).appendingPathComponent(entry.name))
-        body.append(chunk(kind, data))
-    }
-    try chunk("icns", body).write(to: URL(fileURLWithPath: CommandLine.arguments[2]), options: .atomic)
-}
+try JSONSerialization.data(withJSONObject: document, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    .write(to: output.appending(path: "icon.json"))
+print("wrote \(output.path)")

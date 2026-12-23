@@ -6,6 +6,13 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:colorAccent">#6334EE</item>
+    </style>
+
+    <!-- The quick editor is a piece of night in both themes: cursor, selection and ripples in its light violet. -->
+    <style name="ThemeOverlay.NostrShot.Night" parent="android:ThemeOverlay.Material.Dark">
+        <item name="android:colorAccent">#BBA2FF</item>
+        <item name="android:textColorHighlight">#66BBA2FF</item>
     </style>
 
     <!-- Splash theme: icon matches widget glyph, no delay -->

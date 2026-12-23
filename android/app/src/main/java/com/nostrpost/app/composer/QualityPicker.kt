@@ -6,6 +6,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -35,7 +36,7 @@ internal fun QualityPicker(
                 Text(if (size == null) label else stringResource(R.string.quality_size, label, size),
                     Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("  ▾", style = MaterialTheme.typography.labelLarge)
+                Icon(painterResource(R.drawable.ic_down), null, Modifier.padding(start = 5.dp).size(14.dp))
             }
         }
         DropdownMenu(expanded = open && enabled, onDismissRequest = { open = false },

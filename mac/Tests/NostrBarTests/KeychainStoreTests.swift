@@ -21,8 +21,10 @@ struct KeychainStoreTests {
         try store.set(Data("second".utf8), account: "account")
         #expect(try store.get("account") == Data("second".utf8))
 
+        #expect(try store.contains("account"))
         store.remove("account")
         #expect(try store.get("account") == nil)
+        #expect(try !store.contains("account"))
     }
 }
 
@@ -32,7 +34,7 @@ struct KeyManagerTests {
     @Test func startsEmptyThenLoadsAfterImport() async throws {
         let service = "app.nostrbar.tests.km.\(UUID().uuidString)"
         let store = KeychainStore(service: service)
-        defer { store.remove(AppConstants.keychainAccount) }
+        defer { [AppConstants.keychainAccount, AppConstants.sealedKeyAccount].forEach(store.remove) }
         let manager = KeyManager(keychain: store)
         await manager.loadStoredIdentity()
         #expect(await !manager.hasIdentity)
@@ -48,7 +50,7 @@ struct KeyManagerTests {
 
     @Test func importRejectsGarbage() async {
         let store = KeychainStore(service: "app.nostrbar.tests.km.\(UUID().uuidString)")
-        defer { store.remove(AppConstants.keychainAccount) }
+        defer { [AppConstants.keychainAccount, AppConstants.sealedKeyAccount].forEach(store.remove) }
         let manager = KeyManager(keychain: store)
         await #expect(throws: KeyManager.ImportError.self) { try await manager.importKey("garbage") }
         await #expect(throws: KeyManager.ImportError.self) { try await manager.importKey("") }
@@ -56,7 +58,7 @@ struct KeyManagerTests {
 
     @Test func signsFreshEvents() async throws {
         let store = KeychainStore(service: "app.nostrbar.tests.km.\(UUID().uuidString)")
-        defer { store.remove(AppConstants.keychainAccount) }
+        defer { [AppConstants.keychainAccount, AppConstants.sealedKeyAccount].forEach(store.remove) }
         let manager = KeyManager(keychain: store)
         _ = try await manager.importKey(String(repeating: "ef", count: 32))
         let event1 = try await manager.signNote(content: "first")

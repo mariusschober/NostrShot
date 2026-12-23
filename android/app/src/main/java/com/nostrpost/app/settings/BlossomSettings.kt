@@ -1,21 +1,21 @@
 package com.nostrpost.app.settings
 
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.nostrpost.app.R
 import com.nostrpost.app.media.BlossomServer
-import com.nostrpost.app.ui.GlassPanel
+import com.nostrpost.app.ui.Line
+import com.nostrpost.app.ui.Note
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -23,28 +23,12 @@ import kotlinx.coroutines.launch
 internal fun BlossomSettings(server: BlossomServer?, save: suspend (BlossomServer) -> Unit) {
     var editing by rememberSaveable { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
-    GlassPanel(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.blossom_title), Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                TextButton(onClick = { editing = true }) { Text(stringResource(R.string.blossom_edit)) }
-            }
-            Text(server?.destination ?: stringResource(R.string.blossom_missing), color = colors.primary)
-            server?.cdn?.let {
-                Text(stringResource(R.string.blossom_cdn_label, it.toString().removeSuffix("/")),
-                    style = MaterialTheme.typography.bodySmall)
-            }
-            Spacer(Modifier.height(6.dp))
-            if (server != null && server.base != BlossomServer.DEFAULT.base) {
-                Text(stringResource(R.string.blossom_backup_hint), style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant)
-                Spacer(Modifier.height(6.dp))
-            }
-            Text(stringResource(R.string.blossom_help), style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant)
-        }
+    Line(stringResource(R.string.blossom_title), server?.destination ?: stringResource(R.string.blossom_missing)) {
+        TextButton(onClick = { editing = true }) { Text(stringResource(R.string.blossom_edit)) }
     }
+    server?.cdn?.let { Note(stringResource(R.string.blossom_cdn_label, it.toString().removeSuffix("/"))) }
+    if (server != null && server.base != BlossomServer.DEFAULT.base) Note(stringResource(R.string.blossom_backup_hint))
+    Note(stringResource(R.string.blossom_help))
     if (!editing) return
 
     val scope = rememberCoroutineScope()

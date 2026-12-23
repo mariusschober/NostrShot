@@ -1,5 +1,22 @@
-<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <gradient android:angle="315" android:startColor="#FF9176FF" android:centerColor="#FF6545F5" android:endColor="#FF3926C5" />
-    <corners android:radius="20dp" />
-    <stroke android:width="1dp" android:color="#58FFFFFF" />
-</shape>
+<!-- The night of the icon and the light that falls on it. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:angle="315" android:startColor="#FF4A22B8" android:endColor="#FF0E0726" />
+            <corners android:radius="@dimen/widget_radius" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:type="radial" android:centerX=".5" android:centerY=".5" android:gradientRadius="62%" android:startColor="#809A3DFF" android:centerColor="#388A3DFF" android:endColor="#008A3DFF" />
+            <corners android:radius="@dimen/widget_radius" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:type="radial" android:centerX=".66" android:centerY=".34" android:gradientRadius="40%" android:startColor="#66D545F0" android:endColor="#00D545F0" />
+            <corners android:radius="@dimen/widget_radius" />
+            <stroke android:width="1dp" android:color="#26FFFFFF" />
+        </shape>
+    </item>
+</layer-list>

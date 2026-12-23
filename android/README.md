@@ -2,40 +2,45 @@
 
 [**Install from Zapstore**](https://zapstore.dev/apps/com.nostrpost.app) · [Project home](../README.md) · [Release notes](CHANGELOG.md) · [Privacy and security](SECURITY.md) · [Build and test](#build-and-test)
 
-Nostr Shot opens into a public note. Write a few words, add one photo or video if you like, and tap **Publish**. A relay acknowledgement confirms delivery. There’s no feed, profile setup or background posting queue.
+Nostr Shot opens into a public note. Write a few words, add one photo or video if you like, and tap **Publish**. The night opens out of the button and a light shines for each relay that has your note. There’s no feed, profile setup or background posting queue.
 
 <p align="center">
-  <img src="../docs/android/text.jpg" alt="Write a text note in light mode" width="30%">&nbsp;
   <img src="../docs/android/photo.jpg" alt="Review the prepared attachment, file size and destination" width="30%">&nbsp;
-  <img src="../docs/android/server.jpg" alt="Set media quality and a custom Blossom server" width="30%">
+  <img src="../docs/android/shot.jpg" alt="Published: one light for each of the four relays that have the note" width="30%">&nbsp;
+  <img src="../docs/android/server.jpg" alt="Choose your relays, add the widget and set the quality of photos and videos" width="30%">
 </p>
+
+> [!NOTE]
+> This guide describes **version 2.0**. Zapstore and GitHub Releases still offer **version 1.4** until 2.0 is published there. Updating keeps your key, drafts and settings.
 
 ## First post
 
 1. On Android 9 or later, open Nostr Shot and choose a signing method below.
 2. Check the abbreviated public key in the editor. Tap the gear to review the full identity and relay list.
 3. Write a note or attach a file. Check the upload host beside the attachment, then tap **Publish**. Approve any prompts in your signer.
-4. After delivery, tap **Copy link** to share the public note. If delivery fails, the draft stays available.
+4. Each light is one of your relays. Tap **Copy link** to share the public note, or just wait and you’re back where you came from. If delivery fails, the draft stays available.
 
 ## Choose a signing method
 
+- **Create a new identity** generates a key on your phone. Save it in your password manager before you go on. Removing the key or uninstalling the app can permanently remove access to that identity.
+- **Import a private key** accepts an nsec or 64 hexadecimal characters. Check the public name before you confirm.
 - **External signer** keeps your private key in a separate NIP-55 app such as [Amber](https://github.com/greenart7c3/Amber). Grant permission for text notes or review individual signing requests. Settings can request a test signature without publishing it.
-- **Import a private key** accepts an nsec or 64 hexadecimal characters. Verify the full public identifier before confirming.
-- **Create a new identity** generates a local key. Reveal it and keep an independent backup before continuing. Removing a local key or uninstalling the app can permanently remove access to that identity.
 
-Local keys are encrypted with an Android Keystore wrapping key. Local signing does not prompt for authentication on each post. Read [SECURITY.md](SECURITY.md) for the trust model.
+A key on your phone is encrypted with a second key inside Android Keystore. **Settings → Ask before each post** asks for your fingerprint, face or PIN every time. **Back up your key** shows it again after the same question. Read [SECURITY.md](SECURITY.md) for the trust model.
 
 ## Quick entry
 
-Add Nostr Shot to the home screen and resize it. The launcher chooses the layout from the space it offers. The smallest size is a single Shot icon. Wider sizes show a Write pill, a writing prompt or a card with draft status. The launcher sees whether a draft exists, never the text or the account. Tap anywhere on the widget to open the focused editor over the current screen.
+**Settings → Even faster** puts the widget on your home screen and the tile into Quick Settings, if your launcher and Android version offer that. You can also add both the usual way.
 
-The shortcut and Quick Settings tile open the same editor. The diagonal arrows expand to the full app. Close keeps the draft on this device. Publish requires a tap in the editor and a relay acknowledgement before showing success. The full editor offers link copying after posting.
+The widget starts as a bar that asks “What’s on your mind?”. Resize it from a single icon up to a card. The launcher sees whether a draft exists, never the text or the account. Tap anywhere on the widget to write over the current screen.
+
+The shortcut and the Quick Settings tile open the same editor. The diagonal arrows expand to the full app. Close keeps the draft on this device. Publish requires a tap in the editor and a relay acknowledgement before showing success. The full editor offers link copying after posting.
 
 ## Photos and video
 
 Tap the gallery, camera or video icon in either editor. You can also add the one-cell **Take photo** and **Record video** widgets. They open the system camera. Accept the capture, review the attachment and tap **Publish**. The caption is optional. Any text already in the draft becomes the caption. Tap the thumbnail for a larger preview or playback. The × removes the file from the draft.
 
-One file per post. Preparation runs locally while you type. Tap the quality and size pill to change just this post. Settings → Default media quality controls future attachments. Every change starts from the source. The Publish button waits for the selected export.
+One file per post. Preparation runs locally while you type. Tap the quality and size pill to change just this post. **Settings → Photos and videos → Quality** controls future attachments. Every change starts from the source. The Publish button waits for the selected export.
 
 | Mode | Photos | Video |
 | --- | --- | --- |
@@ -49,7 +54,7 @@ Video uses MP4 with H.264 or HEVC and optional mono or stereo AAC-LC. When the s
 
 ### Choose a Blossom server
 
-Open **Settings → Blossom server → Change**. Enter your HTTPS server address and tap **Save**. You can include a port and base path, such as `https://media.example.com:8443/blossom`. Shot adds `/upload` if needed. If your server returns links on a different domain, choose **Use a separate CDN** and enter its HTTPS origin. Your note relays stay the same.
+Open **Settings → Photos and videos → Media server → Change**. Enter your HTTPS server address and tap **Save**. You can include a port and base path, such as `https://media.example.com:8443/blossom`. Shot adds `/upload` if needed. If your server returns links on a different domain, choose **Use a separate CDN** and enter its HTTPS origin. Your note relays stay the same.
 
 The default is [blossom.nostr.build](https://blossom.nostr.build). It may optimize your file again, even if you chose **Original**, and serve it from a public link that includes your Nostr public key under `blossom.band`. Shot uses the size and hash of the public copy in the note.
 
@@ -61,9 +66,9 @@ The draft text survives a restart. Attachments are temporary and can be lost whe
 
 ## Writing and delivery
 
-The editor opens focused, with the current public identity, public visibility and relay count visible. It saves one draft locally after 300 ms of inactivity, on pause and before signing. An nsec-shaped string blocks saving and publishing. This check cannot identify every kind of secret. Drafts are stored in app-private preferences without additional encryption.
+The editor opens focused, with the current public identity, public visibility and relay count visible. It saves one draft locally after 300 ms of inactivity, on pause and before signing. A private key in the text blocks publishing and never reaches the saved draft. Shot recognizes `nsec1…`, `ncryptsec1…` and your own key in hexadecimal, and **Take the key out** removes it. It can’t recognize every kind of secret. Drafts are stored in app-private preferences without additional encryption.
 
-A matching relay acknowledgement or explicit duplicate response confirms delivery to at least one relay. Other attempts are cancelled. **Copy link** copies an HTTPS link to the public note. Opening the link contacts njump.me. Only a default relay that acknowledged the note can be included as a hint. Custom endpoints are omitted. The confirmation closes automatically after a short delay, extended by Android accessibility settings.
+Your note goes to all your relays at once. The first matching acknowledgement, or the answer that a relay already has the note, confirms delivery to at least one of them. The others still get it, and their lights come on as they answer. **Copy link** copies an HTTPS link to the public note. Opening the link contacts njump.me. Only a default relay that acknowledged the note can be included as a hint. Custom endpoints are omitted. The confirmation closes automatically after a short delay, extended by Android accessibility settings.
 
 On failure, the draft stays available. Retrying an unchanged note with the same identity reuses the signed event in memory, including its original timestamp. After process death the draft survives but that retry cache is gone. Check for an existing note before resending after an uncertain delivery. Text shared during successful delivery becomes the next draft. After failure it is appended for review.
 
@@ -76,7 +81,7 @@ Relays receive the signed note, including links to any uploaded media. To add on
 - `wss://relay.nostr.band`
 - `wss://relay.primal.net`
 
-Settings shows recent per-relay outcomes. A debug build also accepts cleartext WebSockets for local tests. Resetting the list requires confirmation. Changing identity preserves relays and the draft.
+**Settings → Relays** shows the latest result for each relay. A debug build also accepts cleartext WebSockets for local tests. Resetting the list requires confirmation. Changing identity preserves relays and the draft.
 
 ## Troubleshooting
 
@@ -109,6 +114,6 @@ cd android
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. Use a separate test device or emulator with a disposable identity. The release task produces an unsigned, R8-optimized APK. Tests use synthetic keys and simulated relays. To inspect Compose renders, set `NOSTR_SCREENSHOTS` to an existing writable directory before running the debug unit tests.
 
-On a handset, check sharing, rotation, offline retry, keyboard visibility, Back, the widgets and Quick Settings. Use a test relay for delivery tests. Verify the destination before sending any media.
+On a handset, check sharing, rotation, large type, offline retry, keyboard visibility, Back, the widgets and Quick Settings. Video conversion needs a real phone, because emulators have no hardware encoder. Use a test relay for delivery tests. Verify the destination before sending any media.
 
 [Architecture](ARCHITECTURE.md) · [Release signing and Zapstore](PUBLISHING.md) · [Mac guide](../mac/README.md)

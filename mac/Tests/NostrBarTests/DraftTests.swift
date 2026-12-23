@@ -6,7 +6,7 @@ import Testing
 /// Draft persistence semantics: typed text survives everything except success.
 struct DraftTests {
     private func makePrefs() -> Preferences {
-        Preferences(defaults: UserDefaults(suiteName: "nostrbar.tests.draft.\(UUID().uuidString)")!)
+        Preferences(defaults: PassingDefaults())
     }
 
     @Test func draftPersistsAcrossInstances() {
@@ -46,7 +46,7 @@ struct DraftTests {
 
 struct RelayDefaultsTests {
     @Test func fallsBackToDefaults() {
-        var prefs = Preferences(defaults: UserDefaults(suiteName: "nostrbar.tests.relays.\(UUID().uuidString)")!)
+        var prefs = Preferences(defaults: PassingDefaults())
         #expect(!prefs.relayURLs.isEmpty)
         #expect(prefs.hasStoredRelays == false)
 

@@ -1,12 +1,6 @@
 package com.nostrpost.app.security
 
-/**
- * Typed failure raised by a [SecretStore] when the stored key cannot be used.
- *
- * Callers must treat this as "the local identity needs to be re-imported" rather than as a
- * generic signing failure, and must never silently create a replacement wrapping key: doing so
- * would orphan the existing ciphertext and permanently lose the identity.
- */
+/** The stored private key could not be used. [reason] says whether it is lost or only out of reach. */
 class SecretUnavailableException(
     val reason: Reason,
     message: String,
@@ -14,16 +8,22 @@ class SecretUnavailableException(
 ) : Exception(message, cause) {
 
     enum class Reason {
-        /** The Keystore wrapping key no longer exists (restore, reset, OS cleanup). */
+        /** Android no longer has the key that opens the file (restore, reset, OS cleanup). */
         KEY_MISSING,
 
-        /** The wrapping key exists but was invalidated by the OS (lock screen/Keystore reset). */
+        /** Android still has the key but will never let it be used again. */
         KEY_INVALIDATED,
 
-        /** The ciphertext exists but cannot be decrypted with the available key. */
+        /** The file does not belong to the key Android has, or it is damaged. */
         CORRUPT,
 
-        /** Reading/writing the encrypted secret failed. */
-        IO
+        /** Reading or writing the encrypted file failed. */
+        IO,
+
+        /** Android's key store did not answer. The private key is still there. */
+        BUSY
     }
+
+    /** Nothing is lost, and the same request can work in a moment. Never ask for a new import then. */
+    val isTemporary: Boolean get() = reason == Reason.BUSY || reason == Reason.IO
 }
