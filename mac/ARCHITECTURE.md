@@ -61,7 +61,7 @@ Nostr uses secp256k1, and the Secure Enclave only knows P-256. It can’t hold a
 
 Next to the box is a stamp, a digest of the Enclave’s handle and this Mac’s hardware number. It is compared before the handle goes anywhere, because CryptoKit stops the whole app when it gets a damaged one. A key that was damaged or sealed on another Mac therefore ends in a sentence in Settings and not in a crash. `EnclaveLock` has one door to the Enclave, and `damageNeverReachesTheSecureEnclave` changes every bit of a stored key to see that only the complete original gets there. Test this only with the simulated Enclave.
 
-With **Ask before every post**, the Enclave key itself requires the person (`.userPresence`). One `Approval` covers a post and its uploads, then becomes invalid. It is a rule of the hardware, not an `if` in the app.
+With **Ask before every post**, the Enclave key itself requires the person (`.userPresence`). One `Approval` covers a post and its uploads, then becomes invalid. It is a rule of the hardware, not an `if` in the app. For a key that isn’t sealed yet, the switch offers to seal it. The person confirms first and the key is then sealed in one step, so declining changes nothing.
 
 ### Nothing moves without proof
 `KeyManager.store` writes a sealed copy, reads it back, opens it and compares the public key. Only then does anything rely on it. On any failure the previous value returns. A key from 1.3.1 or earlier stays where it is until the person chooses to seal it, because a sealed key no longer moves to a new Mac with Time Machine. A sealed copy that is damaged or comes from another Mac never hides an older key that still works.

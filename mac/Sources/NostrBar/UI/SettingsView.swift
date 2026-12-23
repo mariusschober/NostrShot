@@ -42,6 +42,8 @@ struct YouSettings: View {
     @State private var working = false
     @State private var copied = false
     @State private var sealing = false
+    /// The key is being sealed because it is to ask before every post.
+    @State private var sealingToAsk = false
     @State private var removing = false
 
     private enum Sheet: Identifiable {
@@ -85,10 +87,13 @@ struct YouSettings: View {
             }
         }
         .confirmationDialog("Seal your key to this Mac?", isPresented: $sealing) {
-            Button("I Have a Backup. Seal It") { run { try await services.keyManager.sealStoredKey() } }
+            Button("I Have a Backup. Seal It") { [sealingToAsk] in
+                run { try await services.keyManager.sealStoredKey(asksPerson: sealingToAsk) }
+            }
             Button("Back Up First…", action: backUp)
         } message: {
-            Text("After this, only this Mac can open the key. A new Mac can’t get it from Time Machine or Migration Assistant, so you need your own backup.")
+            Text((sealingToAsk ? "Only a sealed key can ask before every post. " : "")
+                 + "After this, only this Mac can open the key. A new Mac can’t get it from Time Machine or Migration Assistant, so you need your own backup.")
         }
         .confirmationDialog("Remove your key from this Mac?", isPresented: $removing) {
             Button("Remove", role: .destructive) {
@@ -125,6 +130,13 @@ struct YouSettings: View {
     }
 
     private var sealed: Bool { services.protection?.isSealed == true }
+    /// Only the Secure Enclave can make a key wait for you. A key that isn’t sealed yet can still be.
+    private var canAsk: Bool { sealed ? services.keyOpens : services.keyManager.canSeal }
+
+    private func seal(toAsk: Bool) {
+        sealingToAsk = toAsk
+        sealing = true
+    }
 
     @ViewBuilder private var key: some View {
         Section("Private key") {
@@ -144,7 +156,7 @@ struct YouSettings: View {
                     }
                 }
                 Spacer(minLength: 8)
-                if services.protection == .keychain, services.keyManager.canSeal { Button("Seal…") { sealing = true } }
+                if services.protection == .keychain, services.keyManager.canSeal { Button("Seal…") { seal(toAsk: false) } }
             }
             if services.readableCopyRemains {
                 HStack {
@@ -154,12 +166,13 @@ struct YouSettings: View {
                 }
             }
             Toggle(isOn: Binding(get: { services.protection?.asksPerson == true }, set: { asks in
-                run { try await services.keyManager.setAsksPerson(asks) }
+                if sealed { run { try await services.keyManager.setAsksPerson(asks) } } else { seal(toAsk: true) }
             })) {
                 Text("Ask before every post")
-                Text("With Touch ID or your Mac password. Then no other program can post as you.").note()
+                Text(sealed || canAsk ? "With Touch ID or your Mac password. Then no other program can post as you."
+                     : "This needs a Secure Enclave, which this Mac doesn’t have.").note()
             }
-            .disabled(!sealed || !services.keyOpens || services.changingIdentityBlocked)
+            .disabled(!canAsk || services.changingIdentityBlocked)
         }
         Section {
             HStack {

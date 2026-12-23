@@ -60,7 +60,8 @@ final class AppServices: ObservableObject {
     }
 
     func reloadAccount() async {
-        account = .loading
+        // An account that is already on screen stays there. Settings would otherwise collapse for a moment.
+        if account.publicKey == nil { account = .loading }
         account = await keyManager.loadStoredIdentity()
         await refreshProtection()
         reconcile()
