@@ -15,7 +15,7 @@ Nostr Shot opens into a public note. Write a few words, add one photo or video i
 </p>
 
 > [!NOTE]
-> This guide describes **version 2.0**. Zapstore and GitHub Releases still offer **version 1.4** until 2.0 is published there. Updating keeps your key, drafts and settings.
+> This guide describes **version 2.0**. If Zapstore or GitHub Releases still offer **1.4**, 2.0 follows soon. Updating keeps your key, drafts and settings.
 
 ## First post
 

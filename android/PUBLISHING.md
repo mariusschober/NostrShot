@@ -37,7 +37,7 @@ If it stops halfway, run it again. Once GitHub has the version, the script goes 
 
 ## What Zapstore takes from where
 
-- **New versions** come from GitHub Releases. Zapstore visits them and publishes each new version under the claimed listing. This works because [zapstore.yaml](../zapstore.yaml) names the repository and no other release source.
+- **New versions** come from GitHub Releases. Step 5 publishes a version right away. Zapstore also visits GitHub by itself and adds new versions to the claimed listing. It reads [zapstore.yaml](../zapstore.yaml) for that, so the file must name the repository and never an APK on your computer.
 - **The icon, text and pictures** carry the owner’s Nostr signature, so they change only with step 5. The signer connection is `SIGN_WITH` in `.env`, which Git ignores.
 - **The claim** ties the signing certificate to the owner’s Nostr key. It is valid until 19 December 2028. Run `zsp` to renew it.
 

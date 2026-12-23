@@ -13,7 +13,7 @@ jdk=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 [[ -n "${JAVA_HOME:-}" || ! -d $jdk ]] || export JAVA_HOME=$jdk
 export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 export PATH="$HOME/.local/bin:$ANDROID_HOME/build-tools/36.0.0:${JAVA_HOME:-/usr}/bin:$PATH"
-die() { printf '%s\n' "$*" >&2; exit 1; }
+die() { printf '%s\n' "$@" >&2; exit 1; }
 for tool in java apksigner zipalign aapt gh zsp; do
     command -v "$tool" >/dev/null || die "Missing $tool"
 done
@@ -44,7 +44,8 @@ release() {
     trap 'rm -rf "$work"' EXIT
     zipalign -P 16 -f 4 "$apk" "$work/aligned.apk"
     echo "Enter the password of the Android release keystore. It isn't shown while you type."
-    apksigner sign --ks "$store" --ks-key-alias nostr-shot --out "$work/$name" "$work/aligned.apk"
+    apksigner sign --ks "$store" --ks-key-alias nostr-shot --out "$work/$name" "$work/aligned.apk" 2> "$work/error" ||
+        die "$(head -n 2 "$work/error")" "Not signed. If the password was wrong, run this again."
     zipalign -c -P 16 4 "$work/$name"
     [[ $(apksigner verify --print-certs "$work/$name" | awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}') == "$certificate" ]] || die "Unexpected signing certificate."
     mv "$work/$name" "android/dist/$name"
@@ -52,9 +53,13 @@ release() {
     hash=$(shasum -a 256 "android/dist/$name" | cut -d' ' -f1)
 
     # What's new comes from this version's section of the changelog.
-    awk -v heading="## [$version]" 'index($0, "## [") == 1 { on = index($0, heading) == 1; next } on' android/CHANGELOG.md > "$work/notes.md"
-    grep -q '[^[:space:]]' "$work/notes.md" || die "The changelog has no section for $version."
-    cat >> "$work/notes.md" <<NOTES
+    local news
+    news=$(awk -v heading="## [$version]" 'index($0, "## [") == 1 { on = index($0, heading) == 1; next } on' android/CHANGELOG.md)
+    [[ $news == *[![:space:]]* ]] || die "The changelog has no section for $version."
+    cat > "$work/notes.md" <<NOTES
+![Nostr Shot for Android](https://raw.githubusercontent.com/$repo/$commit/docs/android/cover.png)
+$news
+
 ## Install
 
 Download **$name** below, or update in [Zapstore](https://zapstore.dev/apps/com.nostrpost.app) once it shows $version. A development build signed with a different key can't update in place. Back up your identity before you remove any installation.
@@ -66,7 +71,7 @@ Download **$name** below, or update in [Zapstore](https://zapstore.dev/apps/com.
 - Signing certificate SHA-256 \`$certificate\`
 NOTES
 
-    printf '\n%s\n' "Nostr Shot $version ($code) is signed. The signature and the certificate are right." \
+    printf '%s\n' "" "Nostr Shot $version ($code) is signed. The signature and the certificate are right." \
         "To try this exact file on a phone first, press Return now. It is android/dist/$name"
     local answer
     read -r -p "To publish it on GitHub and Zapstore for everyone, type $version: " answer
@@ -88,11 +93,14 @@ for (( try = 0; try < 24; try++ )); do
 done
 commit=$(gh api "repos/$repo/commits/$tag" --jq .sha)
 
-# Zapstore takes new versions from GitHub by itself. The icon, the text and the pictures carry your Nostr signature.
-printf '\n%s\n' "Now the Zapstore listing. Open Amber, or the signer you use, and keep it open." \
-    "It gets about ten requests, one for each picture, and each one waits 30 seconds." \
-    "Let your signer remember the first answer and the rest goes by itself."
+# This publishes the version right away. Without it, Zapstore would find the version on its next visit to GitHub,
+# but keep the old icon, text and pictures. Those carry the owner's Nostr signature.
+printf '%s\n' "" "Now the Zapstore listing. Open Amber, or the signer you use, and keep it open." \
+    "It gets about ten requests, most of them for the pictures, and each one waits 30 seconds." \
+    "Let the signer remember your answer, so that it doesn't ask for every picture."
 read -r -p "Press Return when it is open. "
 zsp publish --skip-preview --release-filter "^${tag//./\\.}\$" --commit "$commit" zapstore.yaml ||
-    die "The listing is not signed yet. The reason is above. GitHub has $version, and Zapstore takes it from there by itself. To sign the new icon, text and pictures, run this again."
+    die "The listing is not signed yet. The reason is above." \
+        "GitHub has $version, and Zapstore picks it up on its next visit." \
+        "The new icon, text and pictures need your signature. Run this again for that."
 echo "Done. Zapstore shows it in a few minutes: https://zapstore.dev/apps/com.nostrpost.app"
