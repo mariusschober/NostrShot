@@ -10,6 +10,9 @@ Nostr Shot opens into a public note. Write a few words, add one photo or video i
   <img src="../docs/android/server.jpg" alt="Choose your relays, add the widget and set the quality of photos and videos" width="30%">
 </p>
 
+> [!NOTE]
+> This guide describes **version 2.0**. Zapstore and GitHub Releases still offer **version 1.4** until 2.0 is published there. Updating keeps your key, drafts and settings.
+
 ## First post
 
 1. On Android 9 or later, open Nostr Shot and choose a signing method below.

@@ -6,6 +6,13 @@
 
 Press **⌃⌥N**, type a note and press **⌘Return**. Your post leaves the composer as a bundle of lights, lands in the menu bar, and a small receipt shows which relays have it. The app you were working in stays active the whole time and gets the keyboard back. There’s no feed and no Dock icon.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../docs/mac/composer-dark.webp">
+    <img src="../docs/mac/composer-light.webp" width="820" alt="The composer with a draft, buttons for images, dictation and settings, a light for each of four relays, and the Publish button.">
+  </picture>
+</p>
+
 Click the menu bar icon to write. Right-click it for settings, delivery status and recovery.
 
 | Default | Action |
@@ -40,6 +47,10 @@ The script builds for the architecture of your Mac and signs the app locally. Yo
 
 The first start takes you through two or three steps.
 
+<p align="center">
+  <img src="../docs/mac/welcome.webp" width="820" alt="The first start: create a new identity or enter a key you have, then save the new key in your password manager.">
+</p>
+
 - **Create a New Identity** makes a key on this Mac. Save it in your password manager before you go on. There is no account behind it, and nobody can reset it.
 - **I Already Have a Key** accepts an `nsec1…` or a 64-character hexadecimal key. You see the public name that belongs to it before anything is stored.
 
@@ -48,6 +59,13 @@ Then press **⌃⌥N** in any app.
 ## Your key
 
 Whoever has your private key is you on Nostr. This is how Nostr Shot looks after it:
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../docs/mac/key-dark.webp">
+    <img src="../docs/mac/key-light.webp" width="560" alt="Settings, You: the public name, the private key sealed to this Mac, and the switch Ask before every post.">
+  </picture>
+</p>
 
 - **Sealed to this Mac.** New keys are encrypted to a second key that can’t leave the Secure Enclave, and only then stored in your login Keychain. A copied disk, a Time Machine backup or another Mac can’t open it. Keep your own backup for the same reason.
 - **Opened only to sign.** Nostr Shot remembers your public key. For each post it opens the private key, signs, checks the signature and overwrites the key in memory.
@@ -84,6 +102,13 @@ Change the three global shortcuts in **Settings → General**. Selection capture
 
 ## Image posts
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../docs/mac/photos-dark.webp">
+    <img src="../docs/mac/photos-light.webp" width="700" alt="The composer with a caption, two photos and the name of the server they go to.">
+  </picture>
+</p>
+
 Paste, drop into the composer, click the picture button or press **⌘O**. Add up to eight distinct still images, optionally type a caption, and press **⌘Return**. Use the × on a thumbnail to remove it. Nostr Shot accepts PNG, JPEG, HEIC, HEIF and TIFF up to 50 MiB and 100 megapixels per input. It applies orientation, strips source metadata including GPS, and prepares PNG or JPEG files locally with a maximum long edge of 2560 pixels and maximum size of 20 MiB.
 
 **Settings → Relays → Images are stored on** controls where the public files are uploaded. The default is [nostr.build](https://blossom.nostr.build/). To self-host, enter the HTTPS base URL of your Blossom server and click **Save**. Ports and path prefixes are supported, for example `https://media.example.com:8443/blossom`. The app appends `/upload`. Use a valid TLS certificate. **Reset** selects the public default. The separate WSS relay list controls delivery of the note. There is no automatic backup host.
@@ -93,6 +118,13 @@ The default server can optimize an image and serve it from a link containing you
 Review the host shown in the composer before publishing. Until Publish, images stay local. Once an upload starts, files may become public even if delivery fails. Nostr Shot never requests removal of an uploaded file. If an upload is interrupted, right-click the menu-bar icon and choose **Unsent image post → Restore Draft** when your current draft is empty. Review your active account, host and relays before publishing again. Already uploaded images may be submitted again on this explicit retry.
 
 ## Delivery and recovery
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../docs/mac/relays-dark.webp">
+    <img src="../docs/mac/relays-light.webp" width="560" alt="Settings, Relays: four connected relays, each with its own light, and the server for images.">
+  </picture>
+</p>
 
 **Settings → Relays** lists where your posts go. Each relay is a light in the composer’s fan: faint until it is connected, bright once it is. Removing the last relay disables publishing until you add one or choose **Use the Standard Relays**. WSS paths are case sensitive. Addresses with credentials, query strings or fragments are rejected.
 

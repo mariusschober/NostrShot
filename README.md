@@ -44,6 +44,31 @@ Nostr Shot lives in the menu bar. Click its small fan of lights to write, or rig
   </picture>
 </p>
 
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/mac/key-dark.webp">
+        <img src="docs/mac/key-light.webp" width="100%" alt="Settings, You: the public name, the private key sealed to this Mac, and the switch Ask before every post.">
+      </picture>
+      <br><strong>Your key stays yours.</strong> It is sealed to this Mac by the Secure Enclave and opened only to sign.
+      <br><br>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/mac/photos-dark.webp">
+        <img src="docs/mac/photos-light.webp" width="100%" alt="The composer with a caption, two photos and the name of the server they go to.">
+      </picture>
+      <br><strong>Up to eight images.</strong> You see where they go before you publish.
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/mac/relays-dark.webp">
+        <img src="docs/mac/relays-light.webp" width="100%" alt="Settings, Relays: four connected relays, each with its own light, and the server for images.">
+      </picture>
+      <br><strong>You choose the relays.</strong> Each one is a light, here and in every post.
+    </td>
+  </tr>
+</table>
+
 It uses Liquid Glass on macOS 26 and later, and a translucent design on earlier systems. While you’re not writing, it holds no connections and does nothing.
 
 **Available as source code.** There’s no prebuilt Mac download yet. The [Mac installation guide](mac/README.md#install-from-source) takes you from a fresh checkout to the menu bar.
@@ -51,6 +76,9 @@ It uses Liquid Glass on macOS 26 and later, and a translucent design on earlier 
 [Keyboard shortcuts](mac/README.md) · [Update from an older version](mac/README.md#updating) · [Image hosting](mac/README.md#image-posts) · [Recover a post](mac/README.md#delivery-and-recovery)
 
 ## Android
+
+> [!NOTE]
+> The pictures and guides show **version 2.0**. Zapstore and GitHub Releases still offer **version 1.4** until 2.0 is published there. Your key, drafts and settings stay when you update.
 
 Put “What’s on your mind?” on your home screen and one tap has you writing. **Take photo** and **Record video** go there too: capture the moment, review the file size and destination, add a caption if you want one, then tap **Publish**.
 

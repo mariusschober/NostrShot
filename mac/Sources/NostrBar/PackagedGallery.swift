@@ -161,6 +161,9 @@ extension AppDelegate {
         services.openSettings = { _ in }
 
         let wanted = Set(CommandLine.arguments.drop { $0 != "--gallery" }.dropFirst())
+        func centred(_ window: NSWindow) {
+            window.setFrameOrigin(NSPoint(x: area.midX - window.frame.width / 2, y: area.midY - window.frame.height / 2))
+        }
         func wants(_ name: String) -> Bool { wanted.isEmpty || wanted.contains(name) }
         for (mode, name) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)]
         where wanted.isDisjoint(with: ["light", "dark"]) || wanted.contains(mode) {
@@ -169,12 +172,12 @@ extension AppDelegate {
             await pause(600)
             if wants("composer") { await composerGallery(mode, lens, on: screen) }
             if wants("receipt") { await receiptGallery(mode, lens, on: screen) }
-            if wants("settings") { await settingsGallery(mode, lens) }
+            if wants("settings") { await settingsGallery(mode, lens, place: centred) }
             if wants("shot") { await shotGallery(mode, lens, area, on: screen) }
             if wants("guide") { await guideGallery(mode, lens, on: screen) }
         }
         NSApp.appearance = nil
-        if wants("welcome") { await welcomeGallery(lens) }
+        if wants("welcome") { await welcomeGallery(lens, place: centred) }
         print("Gallery finished")
         exit(EXIT_SUCCESS)
     }
@@ -221,7 +224,7 @@ extension AppDelegate {
         composer.hide()
     }
 
-    /// The picture at the top of the guides, with some of the landscape around it.
+    /// The pictures of the composer in the guides, with some of the landscape around it.
     private func guideGallery(_ mode: String, _ lens: NSWindow, on screen: NSScreen) async {
         composer.prepareEditor()
         services.useRelays(for: .composer, true)
@@ -232,6 +235,13 @@ extension AppDelegate {
         let panel = composer.panel.frame
         let view = NSRect(x: panel.midX - 440, y: panel.minY - 230, width: 880, height: panel.height + 290)
         Studio.save(Studio.picture(of: view, below: lens), "guide-\(mode)")
+        if let folder = ProcessInfo.processInfo.environment["NOSTRBAR_BACKDROP"] {
+            composer.text = "Two views of the same lake."
+            composer.attach(["light", "dark"].map { .file(URL(fileURLWithPath: "\(folder)/\($0).jpg")) })
+            await pause(1600)
+            photograph(composer.panel, lens, "guide-\(mode)-photos")
+            for image in composer.images { composer.removeImage(image) }
+        }
         composer.text = ""
         composer.hide()
         await pause(250)
@@ -259,24 +269,27 @@ extension AppDelegate {
         await pause(250)
     }
 
-    private func settingsGallery(_ mode: String, _ lens: NSWindow) async {
+    private func settingsGallery(_ mode: String, _ lens: NSWindow, place: (NSWindow) -> Void) async {
         let window = settingsWindow.window
         window.level = Studio.level(2)
         for tab in SettingsTab.allCases {
             settingsWindow.select(tab)
             window.orderFrontRegardless()
             settingsWindow.updateRelays()
-            await pause(900)
+            await pause(500)
+            place(window)
+            await pause(500)
             photograph(window, lens, "settings-\(mode)-\(tab)")
         }
         window.close()
     }
 
-    private func welcomeGallery(_ lens: NSWindow) async {
+    private func welcomeGallery(_ lens: NSWindow, place: (NSWindow) -> Void) async {
         for step in SetupView.Step.samples {
             let window = SetupWindowController(services: services, step: step.value) {}
             window.window.level = Studio.level(2)
             window.window.orderFrontRegardless()
+            place(window.window)
             await pause(1200)
             // Private windows refuse to be photographed. These show a sample key.
             window.window.sharingType = .readOnly
