@@ -85,7 +85,7 @@ extension AppDelegate {
         composer.hide()
         // The image picker made this app active. Closing the pane returns the focus.
         for _ in 0..<100 where !frontIsUnchanged() { try? await Task.sleep(for: .milliseconds(10)) }
-        guard frontIsUnchanged(), NSApp.keyWindow == nil else { stop("The keyboard did not go back") }
+        guard frontIsUnchanged(), NSApp.keyWindow == nil else { stop("The keyboard did not go back. In front: \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "nothing")") }
         print("Passed: the app in front stays active while you write and has the keyboard back afterwards")
         print("Action to editable (ms), first then warm: \(times)")
 
