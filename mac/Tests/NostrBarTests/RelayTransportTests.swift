@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import os
 import Testing
 
@@ -279,6 +280,26 @@ extension RelayTransportTests {
         await pool.shutdownAll()
     }
 
+    /// The same with real sockets, counted by the relay and not by the app.
+    @Test func restingClosesTheRealSocketAndLeavesItClosed() async throws {
+        let relay = try await LocalRelay()
+        let pool = RelayPool(resting: true) { _, open, close in RelayWebSocket.make(relay.url, open, close) }
+        await pool.setRelays([url])
+        await pool.wake()
+        try await settle { await pool.statusSnapshot().first?.state == .connected && relay.connected == 1 }
+        let progress = await pool.publish(signed, to: [url]) { _ in }
+        #expect(progress == DeliveryProgress(accepted: 1, total: 1))
+        #expect(relay.notes == [NostrEventFactory.relayMessage(signed)])
+
+        await pool.rest()
+        try await settle { relay.connected == 0 }
+        // Longer than the first pause before a lost relay is tried again.
+        try await Task.sleep(for: .seconds(2))
+        #expect(relay.opened == 1)
+        await pool.shutdownAll()
+        relay.stop()
+    }
+
     @Test func restingWaitsForTheAnswer() async throws {
         let sockets = SocketFixture()
         let connection = RelayConnection(url: url, makeTransport: sockets.make)
@@ -328,5 +349,60 @@ extension RelayTransportTests {
         }) { _ in }
         #expect(answers.withLock { $0 } == [url: .rejected("blocked")])
         await pool.shutdownAll()
+    }
+}
+
+/// A relay inside the test that saves every note. Only this Mac can reach it.
+private final class LocalRelay: Sendable {
+    private struct Log {
+        var opened = 0, connected = 0
+        var notes: [String] = []
+    }
+
+    let url: URL
+    private let listener: NWListener
+    private let log = OSAllocatedUnfairLock(initialState: Log())
+
+    var opened: Int { log.withLock { $0.opened } }
+    var connected: Int { log.withLock { $0.connected } }
+    var notes: [String] { log.withLock { $0.notes } }
+
+    init() async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        parameters.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+        let listener = try NWListener(using: parameters)
+        let queue = DispatchQueue(label: "local-relay")
+        let (states, state) = AsyncStream<NWListener.State>.makeStream()
+        listener.stateUpdateHandler = { state.yield($0) }
+        listener.newConnectionHandler = { [log] connection in
+            log.withLock { $0.opened += 1; $0.connected += 1 }
+            connection.start(queue: queue)
+            Self.answer(connection, log)
+        }
+        listener.start(queue: queue)
+        for await state in states {
+            if case .ready = state { break }
+            if case .failed(let error) = state { throw error }
+        }
+        self.listener = listener
+        url = URL(string: "ws://127.0.0.1:\(try #require(listener.port).rawValue)")!
+    }
+
+    func stop() { listener.cancel() }
+
+    private static func answer(_ connection: NWConnection, _ log: OSAllocatedUnfairLock<Log>) {
+        connection.receiveMessage { data, context, _, _ in
+            let frame = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+            guard let data, frame?.opcode == .text else {
+                connection.cancel()
+                log.withLock { $0.connected -= 1 }
+                return
+            }
+            log.withLock { $0.notes.append(String(decoding: data, as: UTF8.self)) }
+            let saved = NWConnection.ContentContext(identifier: "saved", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
+            connection.send(content: Data(#"["OK","test-id",true,"saved"]"#.utf8), contentContext: saved, completion: .idempotent)
+            answer(connection, log)
+        }
     }
 }
