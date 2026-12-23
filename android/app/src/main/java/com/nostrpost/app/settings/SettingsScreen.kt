@@ -178,6 +178,7 @@ private fun Faster() {
     val context = LocalContext.current
     val widgets = remember { AppWidgetManager.getInstance(context)?.takeIf { it.isRequestPinAppWidgetSupported } }
     if (widgets == null && Build.VERSION.SDK_INT < 33) return
+    val name = stringResource(R.string.app_name)
     Group(stringResource(R.string.settings_faster)) {
         if (widgets != null) Line(stringResource(R.string.settings_add_widget),
             stringResource(R.string.settings_add_widget_help), onClick = {
@@ -186,7 +187,7 @@ private fun Faster() {
         if (Build.VERSION.SDK_INT >= 33) Line(stringResource(R.string.settings_add_tile),
             stringResource(R.string.settings_add_tile_help), onClick = {
                 context.getSystemService(StatusBarManager::class.java)?.requestAddTileService(
-                    ComponentName(context, QuickPostTileService::class.java), context.getString(R.string.app_name),
+                    ComponentName(context, QuickPostTileService::class.java), name,
                     android.graphics.drawable.Icon.createWithResource(context, R.drawable.ic_shot), context.mainExecutor
                 ) { result ->
                     if (result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED)
