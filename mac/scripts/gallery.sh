@@ -1,6 +1,7 @@
 #!/bin/bash
 # Photographs every surface of the app with sample content.
-# usage: scripts/gallery.sh <folder> [composer receipt settings welcome shot light dark]
+# usage: scripts/gallery.sh <folder> [composer receipt settings welcome shot guide light dark]
+# NOSTRBAR_BACKDROP=<folder with light.jpg and dark.jpg> puts your own picture behind the glass.
 #
 # It works behind a large window that is open anyway, so you can keep using the
 # Mac. The debug build it starts has its own bundle id and never sees your key.
@@ -17,4 +18,7 @@ ditto "build/Nostr Shot.app" "$APP"
 cp "$(swift build "${FLAGS[@]}" --show-bin-path)/NostrBar" "$APP/Contents/MacOS/NostrShot"
 plutil -replace CFBundleIdentifier -string com.nostrbar.app.smoketest "$APP/Contents/Info.plist"
 codesign --force --options runtime --entitlements Resources/NostrShot.entitlements --sign - "$APP"
-NOSTRBAR_GALLERY="$FOLDER" "$APP/Contents/MacOS/NostrShot" --gallery "$@"
+STATUS=0
+NOSTRBAR_GALLERY="$FOLDER" "$APP/Contents/MacOS/NostrShot" --gallery "$@" || STATUS=$?
+cat build/check/check.log
+exit "$STATUS"

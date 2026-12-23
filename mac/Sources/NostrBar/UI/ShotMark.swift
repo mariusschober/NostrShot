@@ -68,14 +68,15 @@ enum ShotMark {
         if count == 5, !small { return full }
         if count == 3, small { return self.small }
         let leader = count / 2
-        let first: CGFloat = small ? 80 : 88, last: CGFloat = small ? 12 : 8
+        // Two lights across the whole quarter would look like the hands of a clock.
+        let first: CGFloat = count == 2 ? 74 : small ? 80 : 88, last: CGFloat = count == 2 ? 38 : small ? 12 : 8
         let step = count == 1 ? 0 : (first - last) / CGFloat(count - 1)
         return Cut(origin: small ? 11 : 6.6, lights: (0..<count).map { index in
             let distance = abs(index - leader)
             // Neighbours alternate in length, so that many lights still read as single ones.
             let length: CGFloat = distance == 0 ? 122 : max(54, 94 - 9 * CGFloat(distance)) + (distance.isMultiple(of: 2) ? 9 : -9)
             let room = step == 0 ? 21 : step * .pi / 180 * length * 0.72
-            let place = count == 1 ? 0.5 : CGFloat(index) / CGFloat(count - 1)
+            let place = count == 1 ? 0.5 : count == 2 ? 0.25 + 0.5 * CGFloat(index) : CGFloat(index) / CGFloat(count - 1)
             let color = palette[Int((place * 4).rounded())]
             return Light(angle: count == 1 ? 47 : first - step * CGFloat(index), length: length, bend: -5.5,
                          width: min(distance == 0 ? (small ? 21 : 16) : (small ? 18 : 11), room),

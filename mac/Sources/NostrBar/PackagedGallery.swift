@@ -76,15 +76,34 @@ private enum Studio {
     private static let floor = Int(CGWindowLevelForKey(.desktopIconWindow))
     static func level(_ step: Int) -> NSWindow.Level { NSWindow.Level(rawValue: floor + step) }
 
-    /// The area behind the largest window of another app, in the coordinates of the window list.
-    static func hiddenArea() -> CGRect? {
+    /// The windows of other apps, in the coordinates of the window list.
+    static func covers() -> [CGRect] {
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         return (windows ?? []).compactMap { window -> CGRect? in
             guard window[kCGWindowLayer as String] as? Int == 0, window[kCGWindowAlpha as String] as? Double == 1,
                   window[kCGWindowOwnerPID as String] as? Int32 != getpid(),
                   let bounds = window[kCGWindowBounds as String] as? NSDictionary else { return nil }
             return CGRect(dictionaryRepresentation: bounds)
-        }.max { $0.width * $0.height < $1.width * $1.height }
+        }
+    }
+
+    /// The largest place behind another window, on the sharpest screen that has one.
+    static func hidingPlace() -> (screen: NSScreen, area: NSRect, cover: CGRect)? {
+        guard let main = NSScreen.screens.first else { return nil }
+        var best: (screen: NSScreen, area: NSRect, cover: CGRect)?
+        for screen in NSScreen.screens {
+            for cover in covers() {
+                let area = NSRect(x: cover.minX, y: main.frame.maxY - cover.maxY, width: cover.width, height: cover.height)
+                    .intersection(screen.visibleFrame)
+                guard area.width >= 1100, area.height >= 700 else { continue }
+                func worth(_ screen: NSScreen, _ area: NSRect) -> (CGFloat, CGFloat) {
+                    (screen.backingScaleFactor, area.width * area.height)
+                }
+                if let old = best, worth(old.screen, old.area) >= worth(screen, area) { continue }
+                best = (screen, area, cover)
+            }
+        }
+        return best
     }
 
     private typealias Shutter = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
@@ -110,15 +129,10 @@ private enum Studio {
 extension AppDelegate {
     func showGallery() async {
         setbuf(stdout, nil)
-        guard let screen = NSScreen.main, let main = NSScreen.screens.first, let cover = Studio.hiddenArea() else {
-            print("No window to hide behind"); exit(9)
-        }
-        let area = NSRect(x: cover.minX, y: main.frame.maxY - cover.maxY, width: cover.width, height: cover.height)
-            .intersection(screen.visibleFrame)
-        guard area.width >= 1100, area.height >= 700 else { print("No window is large enough to hide behind"); exit(9) }
+        guard let (screen, area, cover) = Studio.hidingPlace() else { print("No window is large enough to hide behind"); exit(9) }
         let watch = Task {
             while !Task.isCancelled {
-                if Studio.hiddenArea()?.contains(cover) != true { print("Stopped: the window in front moved"); exit(3) }
+                if !Studio.covers().contains(where: { $0.contains(cover) }) { print("Stopped: the window in front moved"); exit(3) }
                 try? await Task.sleep(for: .milliseconds(150))
             }
         }
@@ -153,10 +167,11 @@ extension AppDelegate {
             NSApp.appearance = NSAppearance(named: name)
             stage.contentView = NSHostingView(rootView: SampleDesktop())
             await pause(600)
-            if wants("composer") { await composerGallery(mode, lens) }
+            if wants("composer") { await composerGallery(mode, lens, on: screen) }
             if wants("receipt") { await receiptGallery(mode, lens, on: screen) }
             if wants("settings") { await settingsGallery(mode, lens) }
             if wants("shot") { await shotGallery(mode, lens, area, on: screen) }
+            if wants("guide") { await guideGallery(mode, lens, on: screen) }
         }
         NSApp.appearance = nil
         if wants("welcome") { await welcomeGallery(lens) }
@@ -171,11 +186,11 @@ extension AppDelegate {
         Studio.save(Studio.picture(of: window.frame.insetBy(dx: -40, dy: -40), below: lens), name)
     }
 
-    private func composerGallery(_ mode: String, _ lens: NSWindow) async {
+    private func composerGallery(_ mode: String, _ lens: NSWindow, on screen: NSScreen) async {
         composer.prepareEditor()
         services.useRelays(for: .composer, true)
         let panel = composer.panel
-        panel.place(on: panel.screen ?? .main)
+        panel.place(on: screen)
         panel.orderFrontRegardless()
         await pause(700)
         photograph(panel, lens, "composer-\(mode)-1-empty")
@@ -204,6 +219,22 @@ extension AppDelegate {
         composer.text = ""
         await pause(200)
         composer.hide()
+    }
+
+    /// The picture at the top of the guides, with some of the landscape around it.
+    private func guideGallery(_ mode: String, _ lens: NSWindow, on screen: NSScreen) async {
+        composer.prepareEditor()
+        services.useRelays(for: .composer, true)
+        composer.text = "Good ideas often start as a question."
+        composer.panel.place(on: screen)
+        composer.panel.orderFrontRegardless()
+        await pause(900)
+        let panel = composer.panel.frame
+        let view = NSRect(x: panel.midX - 440, y: panel.minY - 230, width: 880, height: panel.height + 290)
+        Studio.save(Studio.picture(of: view, below: lens), "guide-\(mode)")
+        composer.text = ""
+        composer.hide()
+        await pause(250)
     }
 
     private func receiptGallery(_ mode: String, _ lens: NSWindow, on screen: NSScreen) async {
@@ -280,11 +311,21 @@ extension AppDelegate {
     }
 }
 
-/// Something with text, colour and light behind the glass.
+/// Something with text, colour and light behind the glass, or the picture in NOSTRBAR_BACKDROP
+/// (a folder with light.jpg and dark.jpg).
 private struct SampleDesktop: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        if let folder = ProcessInfo.processInfo.environment["NOSTRBAR_BACKDROP"],
+           let picture = NSImage(contentsOfFile: folder + (scheme == .dark ? "/dark.jpg" : "/light.jpg")) {
+            Image(nsImage: picture).resizable().scaledToFill()
+        } else {
+            page
+        }
+    }
+
+    private var page: some View {
         ZStack {
             LinearGradient(colors: scheme == .dark ? [.indigo, .black, .purple] : [.cyan.opacity(0.7), .white, .orange.opacity(0.6)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)

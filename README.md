@@ -18,8 +18,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/mac/composer-dark.png">
-    <img src="docs/mac/composer-light.png" width="620" alt="The Mac composer with a draft, buttons for images, dictation and settings, a light for each of four relays, and the Publish button.">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/mac/composer-dark.webp">
+    <img src="docs/mac/composer-light.webp" width="820" alt="The Mac composer with a draft, buttons for images, dictation and settings, a light for each of four relays, and the Publish button.">
   </picture>
 </p>
 
@@ -36,6 +36,13 @@
 Select a quote in your browser and press **⌃⌥⇧N** to bring it into a draft. Add your thoughts, paste a screenshot with **⌘V**, then press **⌘Return** to publish. For on-device dictation, **⌃⌥D** starts and stops recording. **Esc** keeps your draft for later.
 
 Nostr Shot lives in the menu bar. Click its small fan of lights to write, or right-click it to check delivery and change settings. The composer floats above the app you’re in and never takes its place. When you publish, your post flies into the menu bar and a small receipt counts the relays that have it.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/mac/composer-dark.webp">
+    <img src="docs/mac/shot.webp" width="820" alt="A post leaves the composer as four lights, flies into the menu bar and turns into a receipt that counts the relays.">
+  </picture>
+</p>
 
 It uses Liquid Glass on macOS 26 and later, and a translucent design on earlier systems. While you’re not writing, it holds no connections and does nothing.
 

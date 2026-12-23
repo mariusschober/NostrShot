@@ -107,8 +107,9 @@ internal object ShotMark {
         if (count == 5 && !small) return full
         if (count == 3 && small) return this.small
         val leader = count / 2
-        val first = if (small) 80.0 else 88.0
-        val last = if (small) 12.0 else 8.0
+        // Two lights across the whole quarter would look like the hands of a clock.
+        val first = if (count == 2) 74.0 else if (small) 80.0 else 88.0
+        val last = if (count == 2) 38.0 else if (small) 12.0 else 8.0
         val step = if (count == 1) 0.0 else (first - last) / (count - 1)
         return Cut(if (small) 11f else 6.6f, List(count) { index ->
             val distance = abs(index - leader)
@@ -116,7 +117,7 @@ internal object ShotMark {
             val length = if (distance == 0) 122.0
                 else max(54.0, 94.0 - 9 * distance) + if (distance % 2 == 0) 9 else -9
             val room = if (step == 0.0) 21.0 else Math.toRadians(step) * length * .72
-            val place = if (count == 1) .5 else index.toDouble() / (count - 1)
+            val place = if (count == 1) .5 else if (count == 2) .25 + .5 * index else index.toDouble() / (count - 1)
             val (tail, body) = palette[(place * 4).roundToInt()]
             val width = if (distance == 0) { if (small) 21.0 else 16.0 } else if (small) 18.0 else 11.0
             Light(if (count == 1) 47.0 else first - step * index, length, -5.5, min(width, room), tail, body,
