@@ -1,7 +1,15 @@
 package com.nostrpost.app
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import org.robolectric.annotation.GraphicsMode
 import androidx.compose.runtime.*
 import androidx.compose.ui.test.*
@@ -184,5 +192,39 @@ class ComposerUiTest {
         ui.onNodeWithText("Get Amber ↗").assertIsDisplayed()
         ui.onNodeWithText("Import a private key").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Create a new identity").performScrollTo().assertIsDisplayed()
+    }
+
+    /** Large type, an open keyboard and an error message together leave very little space. */
+    @Test fun smallPageKeepsThePublishButtonWhole() {
+        val bitmap = android.graphics.Bitmap.createBitmap(400, 300, android.graphics.Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(android.graphics.Color.rgb(150, 82, 160))
+        val media = com.nostrpost.app.media.Attachment(java.io.File("local.jpg"),
+            "image/jpeg", "a".repeat(64), 92_000, bitmap, "400x300")
+        val note = ComposerState(content = "Straight from the widget", relays = List(5) { "wss://$it.example.test" })
+        val problem = com.nostrpost.app.nostr.RelayPublisher.OFFLINE
+        var state by mutableStateOf(note)
+        var height by mutableStateOf(300.dp)
+        ui.setContent {
+            view = LocalView.current
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.3f)) {
+                NostrShotTheme { Box(Modifier.size(360.dp, height).testTag("page")) { ComposerScreen(state, {}, {}, {}) } }
+            }
+        }
+        for (space in listOf(200.dp, 252.dp, 300.dp, 420.dp)) for (item in listOf(null, media)) for (error in listOf(null, problem)) {
+            ui.runOnIdle {
+                height = space
+                state = note.copy(media = item, errorMessage = error,
+                    errorAction = if (error == null) ComposerErrorAction.DISMISS else ComposerErrorAction.RETRY)
+            }
+            capture("small-${space.value.toInt()}${if (item != null) "-photo" else ""}${if (error != null) "-error" else ""}")
+            val page = ui.onNodeWithTag("page").getBoundsInRoot()
+            val button = ui.onNode(hasClickAction() and hasText(if (error == null) "Publish" else "Retry")).getBoundsInRoot()
+            check(button.height >= 48.dp && button.bottom <= page.bottom) { "$space $item $error: $button" }
+            check(ui.onNodeWithContentDescription("New note").getBoundsInRoot().height >= 30.dp) { "$space $item $error: no text" }
+            if (item != null) {
+                check(ui.onNodeWithContentDescription("Preview attachment").getBoundsInRoot().height >= 40.dp) { "$space $error: no photo" }
+                ui.onNodeWithText("Adaptive · 92 kB").assertIsDisplayed()
+            }
+        }
     }
 }

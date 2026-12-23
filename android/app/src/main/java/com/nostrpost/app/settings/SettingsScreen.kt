@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.nostrpost.app.BuildConfig
 import com.nostrpost.app.R
 import com.nostrpost.app.composer.QualityPicker
@@ -122,7 +124,8 @@ private fun You(
             verticalAlignment = Alignment.CenterVertically) {
             KeyDisc(npub, Modifier.size(44.dp))
             Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                Text(shortKey(npub), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(shortKey(npub), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1,
+                    autoSize = TextAutoSize.StepBased(11.sp, MaterialTheme.typography.bodyLarge.fontSize, .5.sp))
                 Text(if (signerMode == "nip55") stringResource(R.string.settings_android_signer)
                     else stringResource(R.string.settings_local), style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant)

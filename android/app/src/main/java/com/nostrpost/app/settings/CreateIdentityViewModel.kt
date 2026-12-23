@@ -105,7 +105,7 @@ class CreateIdentityViewModel(
                         store(secretCopy, pubkeyHex)
                         effect = CreateIdentityEffect.Stored
                     } catch (e: Exception) {
-                        effect = CreateIdentityEffect.Failed(e.message ?: "Could not create identity")
+                        effect = CreateIdentityEffect.Failed(e.message ?: "That didn’t work, so nothing was saved. Try again.")
                     } finally {
                         secretCopy.fill(0)
                     }

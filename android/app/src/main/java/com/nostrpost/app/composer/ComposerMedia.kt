@@ -89,19 +89,24 @@ internal fun MediaPreview(state: ComposerState, height: Dp, enabled: Boolean, on
     }
 }
 
-/** What can be decided about the attachment. A page without space for [MediaPreview] shows a small one here. */
+/** The same on a page without space for [MediaPreview]. */
 @Composable
-internal fun MediaChoice(
-    state: ComposerState, isSmall: Boolean, enabled: Boolean, onQuality: (MediaQuality) -> Unit,
-    onRemove: () -> Unit, modifier: Modifier = Modifier
-) {
+internal fun SmallMedia(state: ComposerState, enabled: Boolean, onRemove: () -> Unit, modifier: Modifier = Modifier) {
     val item = state.media
-    Row(modifier.padding(start = 12.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (isSmall) {
-            if (item == null) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-            else Picture(item, Modifier.size(44.dp), RoundedCornerShape(12.dp), state.preparing)
-            Spacer(Modifier.width(10.dp))
-        }
+    val shape = RoundedCornerShape(18.dp)
+    Box(modifier.heightIn(max = 88.dp).aspectRatio(1f, matchHeightConstraintsFirst = true)) {
+        if (item == null) Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary.copy(alpha = .07f), shape),
+            contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }
+        else Picture(item, Modifier.fillMaxSize(), shape, state.preparing)
+        RemoveButton(enabled, onRemove, Modifier.align(Alignment.TopEnd), isOnPicture = true)
+    }
+}
+
+/** What can be decided about the attachment. */
+@Composable
+internal fun MediaChoice(state: ComposerState, enabled: Boolean, onQuality: (MediaQuality) -> Unit, modifier: Modifier = Modifier) {
+    val item = state.media
+    Row(modifier.padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         val quality = state.pendingQuality ?: item?.quality
         if (item != null && state.uploaded) Text(stringResource(R.string.shot_uploaded), Modifier.weight(1f, fill = false),
             style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -110,7 +115,6 @@ internal fun MediaChoice(
                 Formatter.formatShortFileSize(LocalContext.current, it.size)
             }, enabled, item?.let { it.seconds > 0 })
         }
-        if (isSmall) RemoveButton(enabled, onRemove)
     }
 }
 

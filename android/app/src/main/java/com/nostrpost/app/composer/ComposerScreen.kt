@@ -107,8 +107,13 @@ private fun Editor(
         val compact = maxHeight < 250.dp
         val isWide = maxWidth >= 374.dp
         val attached = state.media != null || state.preparing
-        // The photo and the text share what the rest of the page leaves over.
-        val room = (maxHeight - if (state.errorMessage == null) 176.dp else 290.dp) / 2
+        val hasProblem = state.errorMessage != null
+        // The photo and the text share what the rest of the page leaves over. Without enough of it they sit side by side.
+        val room = (maxHeight - 176.dp - when {
+            !hasProblem -> 0.dp
+            state.hasRemedy -> 128.dp
+            else -> 84.dp
+        }) / 2
         val isSmall = compact || room < 100.dp
         val isBusy = state.isPublishing || state.showSuccess
         // The page keeps the note until the night has covered it.
@@ -125,34 +130,43 @@ private fun Editor(
             val value = if (field.text == content) field else TextFieldValue(content, TextRange(content.length))
             val style = MaterialTheme.typography.bodyLarge.copy(fontSize = 24.sp, lineHeight = 34.sp,
                 letterSpacing = (-.2).sp, color = colors.onSurface)
-            BasicTextField(
-                value = value,
-                onValueChange = {
-                    field = it
-                    if (it.text != content) onContentChange(it.text)
-                },
-                modifier = Modifier.weight(1f).fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 16.dp)
-                    .graphicsLayer().focusRequester(focus).semantics { contentDescription = label },
-                readOnly = isBusy, // which also keeps the keyboard away from the scene
-                textStyle = style,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                cursorBrush = SolidColor(colors.primary),
-                decorationBox = { inner ->
-                    Box(Modifier.fillMaxSize()) {
-                        if (content.isEmpty()) Text(
-                            stringResource(if (attached) R.string.shot_caption else R.string.composer_hint),
-                            style = style, color = colors.onSurfaceVariant.copy(alpha = .72f))
-                        inner()
-                    }
+            // Only this part gives way, so the Publish button is always whole.
+            Column(Modifier.weight(1f)) {
+                val margin = if (compact || (isSmall && (hasProblem || attached))) 4.dp else 16.dp
+                Row(Modifier.weight(1f)) {
+                    BasicTextField(
+                        value = value,
+                        onValueChange = {
+                            field = it
+                            if (it.text != content) onContentChange(it.text)
+                        },
+                        modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 12.dp, vertical = margin)
+                            .graphicsLayer().focusRequester(focus).semantics { contentDescription = label },
+                        readOnly = isBusy, // which also keeps the keyboard away from the scene
+                        textStyle = style,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                        cursorBrush = SolidColor(colors.primary),
+                        decorationBox = { inner ->
+                            Box(Modifier.fillMaxSize()) {
+                                if (content.isEmpty()) Text(
+                                    stringResource(if (attached) R.string.shot_caption else R.string.composer_hint),
+                                    style = style, color = colors.onSurfaceVariant.copy(alpha = .72f))
+                                inner()
+                            }
+                        }
+                    )
+                    if (attached && isSmall) SmallMedia(state, !isBusy, onRemoveMedia,
+                        Modifier.padding(top = margin / 2, end = 12.dp, bottom = 4.dp))
                 }
-            )
-            if (attached && !isSmall) MediaPreview(state, min(room, 320.dp), !isBusy, onRemoveMedia)
-            if (state.errorMessage != null) Problem(state, state.errorMessage, onBackup, onDismissError,
-                onOpenSettingsFromError, onRemoveKey)
+                if (attached && !isSmall) MediaPreview(state, min(room, 320.dp), !isBusy, onRemoveMedia)
+                if (state.errorMessage != null) Problem(state, state.errorMessage, onBackup, onDismissError,
+                    onOpenSettingsFromError, onRemoveKey,
+                    // A long message scrolls before it takes the last line of the note.
+                    Modifier.heightIn(max = min(156.dp, this@BoxWithConstraints.maxHeight - if (compact) 116.dp else 176.dp)))
+            }
 
             val destinations = pluralStringResource(R.plurals.public_relays, state.relays.size, state.relays.size)
-            if (!compact) Row(Modifier.padding(top = 4.dp).clip(CircleShape)
+            if (!compact && !(isSmall && hasProblem)) Row(Modifier.padding(top = 4.dp).clip(CircleShape)
                 .clickable(enabled = !isBusy, onClick = onSettings)
                 .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 // The lights come out as soon as there is something to shoot.
@@ -167,13 +181,13 @@ private fun Editor(
             }
             Row(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = if (compact) 2.dp else 12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                if (attached) MediaChoice(state, isSmall, !isBusy, onQuality, onRemoveMedia, Modifier.weight(1f))
+                if (attached) MediaChoice(state, !isBusy, onQuality, Modifier.weight(1f))
                 else {
                     MediaTools(!isBusy, onMedia)
                     Spacer(Modifier.weight(1f))
                 }
                 if (compact && isWide) SettingsButton(!isBusy, onSettings)
-                val retry = state.errorMessage != null && state.errorAction == ComposerErrorAction.RETRY
+                val retry = hasProblem && state.errorAction == ComposerErrorAction.RETRY
                 val view = LocalView.current
                 ShotButton(
                     onClick = {
@@ -226,25 +240,34 @@ private fun SettingsButton(enabled: Boolean, onClick: () -> Unit) {
 @Composable
 private fun Problem(
     state: ComposerState, message: String, onBackup: () -> Unit, onDismiss: () -> Unit,
-    onSettings: () -> Unit, onRemoveKey: () -> Unit
+    onSettings: () -> Unit, onRemoveKey: () -> Unit, modifier: Modifier
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(color = colors.errorContainer, contentColor = colors.onErrorContainer, shape = RoundedCornerShape(22.dp),
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).heightIn(max = 156.dp)
+        modifier = modifier.fillMaxWidth().padding(vertical = 4.dp)
             .semantics { liveRegion = LiveRegionMode.Polite }) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 18.dp, top = 14.dp, end = 18.dp, bottom = 4.dp)) {
-            Text(message, style = MaterialTheme.typography.bodyMedium)
-            val button = ButtonDefaults.textButtonColors(contentColor = colors.onErrorContainer)
-            Row(Modifier.offset(x = (-12).dp)) {
-                when {
-                    state.canUseBackup -> TextButton(onBackup, colors = button) { Text(stringResource(R.string.blossom_backup_action)) }
-                    state.errorAction == ComposerErrorAction.OPEN_SETTINGS ->
-                        TextButton(onSettings, colors = button) { Text(stringResource(R.string.action_settings)) }
-                    state.errorAction == ComposerErrorAction.REMOVE_KEY ->
-                        TextButton(onRemoveKey, colors = button) { Text(stringResource(R.string.remove_key)) }
+        Row {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 18.dp)) {
+                Text(message, Modifier.padding(vertical = 14.dp), style = MaterialTheme.typography.bodyMedium)
+                if (state.hasRemedy) TextButton(when {
+                    state.canUseBackup -> onBackup
+                    state.errorAction == ComposerErrorAction.REMOVE_KEY -> onRemoveKey
+                    else -> onSettings
+                }, Modifier.offset(x = (-12).dp, y = (-8).dp), colors = ButtonDefaults.textButtonColors(contentColor = colors.onErrorContainer)) {
+                    Text(stringResource(when {
+                        state.canUseBackup -> R.string.blossom_backup_action
+                        state.errorAction == ComposerErrorAction.REMOVE_KEY -> R.string.remove_key
+                        else -> R.string.action_settings
+                    }))
                 }
-                TextButton(onDismiss, colors = button) { Text(stringResource(R.string.action_dismiss)) }
+            }
+            IconButton(onDismiss, Modifier.size(48.dp)) {
+                Icon(painterResource(R.drawable.quick_close), stringResource(R.string.action_dismiss), Modifier.size(20.dp))
             }
         }
     }
 }
+
+/** Whether the problem comes with a button that solves it. */
+private val ComposerState.hasRemedy
+    get() = canUseBackup || errorAction == ComposerErrorAction.OPEN_SETTINGS || errorAction == ComposerErrorAction.REMOVE_KEY

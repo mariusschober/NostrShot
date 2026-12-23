@@ -1,6 +1,7 @@
 package com.nostrpost.app
 
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.core.content.FileProvider
 import com.nostrpost.app.widget.PHOTO
@@ -13,6 +14,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -23,6 +25,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.doOnPreDraw
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
@@ -43,6 +46,7 @@ import com.nostrpost.app.nostr.RelayPublisher
 import com.nostrpost.app.security.AndroidKeystoreSecretStore
 import com.nostrpost.app.security.DeviceOwner
 import com.nostrpost.app.security.SecretClip
+import com.nostrpost.app.security.SecretUnavailableException
 import com.nostrpost.app.settings.BackupScreen
 import com.nostrpost.app.settings.ConfirmIdentityScreen
 import com.nostrpost.app.settings.CreateIdentityScreen
@@ -154,9 +158,31 @@ class MainActivity : ComponentActivity() {
     /** The private key while its owner looks at it. Never saved, and gone when the app is left. */
     private var backupKey by mutableStateOf<String?>(null)
 
+    override fun onStart() {
+        super.onStart()
+        if (quick == null) coverWhatIsBehind()
+    }
+
     override fun onStop() {
         super.onStop()
         backupKey = null
+        // The next start may be the quick card, which floats over whatever is open.
+        if (Build.VERSION.SDK_INT >= 30) setTranslucent(true)
+    }
+
+    /**
+     * The window can be seen through, for the quick card. Behind a full page that would keep the home screen
+     * running unseen and hold this app in its orientation, so a full page says that it covers everything.
+     */
+    private fun coverWhatIsBehind() {
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
+        if (Build.VERSION.SDK_INT < 30) return
+        val page = window.decorView
+        page.doOnPreDraw {
+            // Only after the page is on screen, or there would be a black moment.
+            page.post { if (quick == null && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) setTranslucent(false) }
+        }
+        page.invalidate()
     }
 
     private var coveredAt = -COVERED_MS
@@ -317,6 +343,8 @@ class MainActivity : ComponentActivity() {
             showFullEditor()
             return
         }
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (Build.VERSION.SDK_INT >= 30) setTranslucent(true)
         val editor = QuickEditor(this, viewModel, ::showFullEditor, ::openMedia, ::mayPublish)
         quick = editor
         quickBack.isEnabled = true
@@ -344,6 +372,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) coverWhatIsBehind()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -514,7 +543,8 @@ class MainActivity : ComponentActivity() {
                                     pendingImportRaw?.let { SecretClip.clear(context, it) }
                                     nav = AppRoute.COMPOSER
                                 } catch (e: Exception) {
-                                    importError = e.message ?: "Import failed"
+                                    importError = (e as? SecretUnavailableException)?.message
+                                        ?: "That didn’t work, so nothing was saved. Try again."
                                     nav = AppRoute.IMPORT
                                 } finally {
                                     importing = false
