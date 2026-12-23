@@ -40,6 +40,7 @@ release() {
     badging=$(aapt dump badging "$apk")
     [[ $badging == "package: name='com.nostrpost.app' versionCode='$code' versionName='$version' "* && $badging == *"'arm64-v8a'"* && $badging != *application-debuggable* ]] || die "Unexpected package, version, ABI or build type."
 
+    mkdir -p android/dist
     work=$(mktemp -d android/dist/.release.XXXXXXXX)
     trap 'rm -rf "$work"' EXIT
     zipalign -P 16 -f 4 "$apk" "$work/aligned.apk"
