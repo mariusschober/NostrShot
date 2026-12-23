@@ -5,9 +5,13 @@
 Nostr Shot opens into a public note. Write a few words, add one photo or video if you like, and tap **Publish**. The night opens out of the button and a light shines for each relay that has your note. There’s no feed, profile setup or background posting queue.
 
 <p align="center">
+  <img src="../docs/android/cover.png" alt="Nostr Shot for Android. Think it. Shoot it. It lands on every relay you choose." width="100%">
+</p>
+
+<p align="center">
   <img src="../docs/android/photo.jpg" alt="Review the prepared attachment, file size and destination" width="30%">&nbsp;
   <img src="../docs/android/shot.jpg" alt="Published: one light for each of the four relays that have the note" width="30%">&nbsp;
-  <img src="../docs/android/server.jpg" alt="Choose your relays, add the widget and set the quality of photos and videos" width="30%">
+  <img src="../docs/android/settings.jpg" alt="Settings: ask before each post, back up your key and choose your relays" width="30%">
 </p>
 
 > [!NOTE]
@@ -101,7 +105,7 @@ The Android package is `com.nostrpost.app`. The production signing certificate h
 9430783871c244240bcbac3232a3385c381203a8a6a007ec61bcb4843b7c5f2a
 ```
 
-With Android SDK Build Tools on your path, run `apksigner verify --print-certs nostr-shot.apk` and compare the **certificate SHA-256 digest** above. The file hash changes with each release. Earlier development builds used a different certificate.
+With Android SDK Build Tools on your path, run `apksigner verify --print-certs Nostr-Shot-2.0.0.apk` and compare the **certificate SHA-256 digest** above. The file hash changes with each release. Earlier development builds used a different certificate.
 
 ## Build and test
 

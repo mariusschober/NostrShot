@@ -1,5 +1,5 @@
+# Zapstore takes new versions from the GitHub Releases of this repository.
 repository: https://github.com/mariusschober/NostrShot
-release_source: ./android/dist/nostr-shot.apk
 metadata_sources: []
 name: Nostr Shot
 summary: Post notes, photos and videos to Nostr from your home screen.
@@ -14,6 +14,7 @@ description: |
   - Choose your note relays and your Blossom media server independently.
 
   Notes are public. The composer shows where your file will go. If your server fails, you decide whether to use the built-in backup for that post.
+license: MIT
 tags: [nostr, social, photography]
 supported_nips: ["01", "19", "55", "92"]
 icon: ./docs/android/icon.png
@@ -22,6 +23,6 @@ images:
   - ./docs/android/photo.jpg
   - ./docs/android/widget.jpg
   - ./docs/android/text.jpg
-  - ./docs/android/server.jpg
+  - ./docs/android/settings.jpg
   - ./docs/android/setup.jpg
 release_notes: ./android/CHANGELOG.md
