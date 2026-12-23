@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 #if DEBUG
                 if CommandLine.arguments.contains("--gallery") { await showGallery() }
                 #endif
-                await runChecks()
+                if CommandLine.arguments.contains("--rest") { await rest() } else { await runChecks() }
             }
             return
         }

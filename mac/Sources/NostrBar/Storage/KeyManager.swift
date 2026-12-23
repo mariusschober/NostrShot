@@ -72,7 +72,8 @@ actor KeyManager {
 
     var hasIdentity: Bool { owner != nil }
     var protection: KeyProtection? { owner?.protection }
-    var canSeal: Bool { lock.isAvailable }
+    /// Older Intel Macs have no Secure Enclave.
+    nonisolated var canSeal: Bool { lock.isAvailable }
 
     /// True when the key in use is sealed but an older readable copy is still here.
     var readableCopyRemains: Bool {

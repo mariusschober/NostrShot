@@ -12,21 +12,20 @@ enum Clipboard {
 
     /// Copies a private key for a password manager. It stays on this Mac, is
     /// hidden from clipboard histories and disappears after a minute.
-    static func copySecret(_ text: String, for lifetime: Duration = .seconds(60)) {
-        let board = NSPasteboard.general
+    static func copySecret(_ text: String, for lifetime: Duration = .seconds(60), on board: NSPasteboard = .general) {
         board.prepareForNewContents(with: .currentHostOnly)
         board.setString(text, forType: .string)
         board.setString("", forType: concealed)
         let copy = board.changeCount
         Task {
             try? await Task.sleep(for: lifetime)
-            clear(ifStill: copy)
+            clear(ifStill: copy, on: board)
         }
     }
 
     /// Empties the clipboard unless something else was copied since. Never reads it.
-    static func clear(ifStill copy: Int?) {
-        guard let copy, NSPasteboard.general.changeCount == copy else { return }
-        NSPasteboard.general.clearContents()
+    static func clear(ifStill copy: Int?, on board: NSPasteboard = .general) {
+        guard let copy, board.changeCount == copy else { return }
+        board.clearContents()
     }
 }

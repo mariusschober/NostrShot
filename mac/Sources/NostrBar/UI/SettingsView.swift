@@ -135,11 +135,12 @@ struct YouSettings: View {
                         Text("The Secure Enclave guards it. A copied disk or backup can’t open it.").note()
                     default:
                         Text("In your Keychain, not sealed")
-                        Text("Seal it, and a copied disk or backup can no longer open it.").note()
+                        Text(services.keyManager.canSeal ? "Seal it, and a copied disk or backup can no longer open it."
+                             : "This Mac has no Secure Enclave to seal it. Your Mac password protects it.").note()
                     }
                 }
                 Spacer(minLength: 8)
-                if services.protection == .keychain { Button("Seal…") { sealing = true } }
+                if services.protection == .keychain, services.keyManager.canSeal { Button("Seal…") { sealing = true } }
             }
             if services.readableCopyRemains {
                 HStack {

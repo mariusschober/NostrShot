@@ -1,5 +1,32 @@
 # Nostr Shot for Android
 
+## [2.0.0] - 2026-12-23
+
+### Added
+
+- One shot, many lights. When you publish, the night opens out of the button and one light flies out for each of your relays. It shines as soon as that relay has your note.
+- **Ask before each post** with your fingerprint, face or PIN.
+- **Back up your key** at any time, after you confirm that it’s you.
+- Add the widget and the Quick Settings tile from Settings.
+- Landscape, and a layout for small phones and large type.
+
+### Changed
+
+- A new icon and a new look for every page.
+- All your relays get the note. Before, Shot stopped sending once the first relay had accepted it.
+- The widget starts as a bar that asks “What’s on your mind?”. It still resizes from a single icon to a card.
+- Messages say what happened and what you can do.
+
+### Security
+
+- Shot keeps private keys out of posts and drafts. It now also recognizes `ncryptsec1…` and your own key in hexadecimal, and takes the key out with one tap.
+- A passing Android Keystore problem can no longer be mistaken for a lost key. A new key is read back and checked before it replaces an old one.
+- Shot asks only the signer you chose who you are. No other app can answer in its place.
+- A copied key is hidden in the clipboard preview and removed after a minute, or when you return.
+- Publish and the pages that show a key ignore taps that come through another app’s window.
+
+Your key, draft, relays and settings stay when you update from 1.4.2.
+
 ## [1.4.2] - 2026-12-20
 
 ### Fixed

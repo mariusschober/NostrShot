@@ -9,6 +9,16 @@ private func stop(_ reason: String, line: Int = #line) -> Never {
 /// Checks for the packaged app. They run only in the test build or with
 /// --smoke-settings, never read the owner's key and never contact a relay.
 extension AppDelegate {
+    /// Waits in the menu bar after one use, as on an ordinary day, to be measured from outside.
+    func rest() async {
+        menuBar.install()
+        services.account = .ready(npub: "sample", hex: "")
+        newPostRequested()
+        try? await Task.sleep(for: .seconds(1))
+        composer.hide()
+        print("Resting")
+    }
+
     func runChecks() async {
         func recorderCount(_ view: NSView) -> Int {
             if view is KeyboardShortcuts.RecorderCocoa { return 1 }

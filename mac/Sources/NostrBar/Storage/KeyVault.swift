@@ -9,7 +9,7 @@ enum KeyProtection: Equatable, Sendable {
     case keychain
     /// Also encrypted to a key that cannot leave this Mac's Secure Enclave.
     case enclave
-    /// The Secure Enclave opens it only after Touch ID, Apple Watch or the Mac password.
+    /// The Secure Enclave opens it only after Touch ID or the Mac password.
     case enclaveAndPerson
 
     var isSealed: Bool { self != .keychain }
