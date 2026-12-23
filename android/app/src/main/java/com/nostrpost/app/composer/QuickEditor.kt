@@ -55,6 +55,8 @@ internal class QuickEditor(
     private val header = root.findViewById<View>(R.id.quick_header)
     private val glyph = host.getDrawable(R.drawable.ic_shot)!!.mutate()
     private val inputMode = host.window.attributes.softInputMode
+    private val bars = WindowInsetsControllerCompat(host.window, root)
+    private val hadDarkIcons = bars.isAppearanceLightStatusBars
     private var scene: ShotScene? = null
     private var author: String? = null
     private var syncing = false
@@ -63,6 +65,7 @@ internal class QuickEditor(
     init {
         host.window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         host.window.setSoftInputMode(inputMode or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        darkIcons(false) // What is behind the card is dimmed, so the clock has to be white.
         val density = host.resources.displayMetrics.density
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, windowInsets ->
             val inset = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() or
@@ -128,6 +131,12 @@ internal class QuickEditor(
 
     fun detach() {
         host.window.setSoftInputMode(inputMode)
+        darkIcons(hadDarkIcons)
+    }
+
+    private fun darkIcons(isDark: Boolean) {
+        bars.isAppearanceLightStatusBars = isDark
+        bars.isAppearanceLightNavigationBars = isDark
     }
 
     fun render(state: ComposerState) {

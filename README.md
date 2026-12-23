@@ -41,16 +41,17 @@ It uses Liquid Glass on macOS 26 and later, and a translucent design on earlier 
 
 **Available as source code.** There’s no prebuilt Mac download yet. The [Mac installation guide](mac/README.md#install-from-source) takes you from a fresh checkout to the menu bar.
 
-[Keyboard shortcuts](mac/README.md) · [Upgrade from NostrBar](mac/README.md#upgrading-from-nostrbar) · [Image hosting](mac/README.md#image-posts) · [Recover a post](mac/README.md#delivery-and-recovery)
+[Keyboard shortcuts](mac/README.md) · [Update from an older version](mac/README.md#updating) · [Image hosting](mac/README.md#image-posts) · [Recover a post](mac/README.md#delivery-and-recovery)
 
 ## Android
 
 Put “What’s on your mind?” on your home screen and one tap has you writing. **Take photo** and **Record video** go there too: capture the moment, review the file size and destination, add a caption if you want one, then tap **Publish**.
 
 <p align="center">
-  <img src="docs/android/text.jpg" alt="Write a text note" width="30%">&nbsp;
-  <img src="docs/android/photo.jpg" alt="Review a photo, its size and its public destination" width="30%">&nbsp;
-  <img src="docs/android/server.jpg" alt="Settings with your key, your relays and shortcuts to the home screen" width="30%">
+  <img src="docs/android/widget.jpg" alt="The home screen with the widget that asks what’s on your mind" width="23%">&nbsp;
+  <img src="docs/android/text.jpg" alt="Write a text note" width="23%">&nbsp;
+  <img src="docs/android/photo.jpg" alt="Review a photo, its size and its public destination" width="23%">&nbsp;
+  <img src="docs/android/shot.jpg" alt="Published: one light for each of the four relays that have the note" width="23%">
 </p>
 
 **Adaptive** balances detail and upload size. Choose **Original** or **Efficient** for a single attachment without changing your default. If your own media server fails, you can retry there or choose the built-in server for that post.

@@ -18,7 +18,9 @@ tags: [nostr, social, photography]
 supported_nips: ["01", "19", "55", "92"]
 icon: ./docs/android/icon.png
 images:
+  - ./docs/android/shot.jpg
   - ./docs/android/photo.jpg
+  - ./docs/android/widget.jpg
   - ./docs/android/text.jpg
   - ./docs/android/server.jpg
   - ./docs/android/setup.jpg

@@ -5,9 +5,9 @@
 Nostr Shot opens into a public note. Write a few words, add one photo or video if you like, and tap **Publish**. The night opens out of the button and a light shines for each relay that has your note. There’s no feed, profile setup or background posting queue.
 
 <p align="center">
-  <img src="../docs/android/text.jpg" alt="Write a text note in light mode" width="30%">&nbsp;
   <img src="../docs/android/photo.jpg" alt="Review the prepared attachment, file size and destination" width="30%">&nbsp;
-  <img src="../docs/android/server.jpg" alt="Set media quality and a custom Blossom server" width="30%">
+  <img src="../docs/android/shot.jpg" alt="Published: one light for each of the four relays that have the note" width="30%">&nbsp;
+  <img src="../docs/android/server.jpg" alt="Choose your relays, add the widget and set the quality of photos and videos" width="30%">
 </p>
 
 ## First post

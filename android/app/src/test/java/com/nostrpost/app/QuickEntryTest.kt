@@ -80,6 +80,25 @@ class QuickEntryTest {
         controller.stop().destroy()
     }
 
+    /** The card is a piece of night on a dimmed screen, whatever the phone's theme is. */
+    @Test @Config(qualifiers = "notnight") fun quickEditorIsReadableInTheLightTheme() {
+        val prefs = Preferences(app)
+        runBlocking { prefs.setIdentity("ab".repeat(32)) }
+        val controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+        val activity = controller.get()
+        val bars = androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        val text = activity.findViewById<EditText>(R.id.quick_text)
+        val accent = text.context.obtainStyledAttributes(intArrayOf(android.R.attr.colorAccent))
+        assertEquals(0xFFBBA2FF.toInt(), accent.getColor(0, 0))
+        accent.recycle()
+        assertFalse(bars.isAppearanceLightStatusBars)
+        until { text.isEnabled }
+        activity.findViewById<android.view.View>(R.id.quick_expand).performClick()
+        until { activity.findViewById<EditText>(R.id.quick_text) == null }
+        assertTrue("The light page needs a dark clock", bars.isAppearanceLightStatusBars)
+        controller.pause().stop().destroy()
+    }
+
     @Test fun missingIdentityReturnsToSetupWithoutDroppingDraft() {
         val prefs = Preferences(app)
         runBlocking { prefs.setDraft("Waiting for setup") }

@@ -3,6 +3,7 @@
 //   android/scripts/make_icons.sh
 import CoreGraphics
 import Foundation
+import ImageIO
 
 let output = URL(fileURLWithPath: CommandLine.arguments[1])
 
@@ -71,16 +72,20 @@ try write("ic_shot", size: 24, viewport: 24,
 // Launchers cut a circle of 72 out of 108 and only promise to show the inner 66.
 let place = ShotMark.fit(ShotMark.full, into: CGRect(x: 30.2, y: 29.8, width: 48.4, height: 48.4), flipped: true)
 
+/// The colour of a light fades up to its very end, which the nose carries past the tip.
+let fade: [(at: CGFloat, color: KeyPath<ShotMark.Light, UInt32>?)] = [(0, \.tail), (0.42, \.tail), (0.74, \.body), (0.97, nil)]
+func reach(_ light: ShotMark.Light) -> (from: CGPoint, to: CGPoint) {
+    let axis = ShotMark.axis(light), past = 1 + light.width / 2 * light.nose / light.length
+    return (axis.tail, CGPoint(x: axis.tip.x * past, y: axis.tip.y * past))
+}
+
 func inColor(_ place: CGAffineTransform) -> String {
     ShotMark.full.lights.map { light in
-        let axis = ShotMark.axis(light)
-        let from = axis.tail.applying(place)
-        let end = CGPoint(x: axis.tip.x + (axis.tip.x - axis.tail.x) * 0.05, y: axis.tip.y + (axis.tip.y - axis.tail.y) * 0.05)
-        let to = end.applying(place)
+        let from = reach(light).from.applying(place), to = reach(light).to.applying(place)
         return gradient(
             placed(ShotMark.path(light), place),
             "android:startX=\"\(number(from.x))\" android:startY=\"\(number(from.y))\" android:endX=\"\(number(to.x))\" android:endY=\"\(number(to.y))\"",
-            [(0, hex(light.tail, alpha: 0xD9)), (0.55, hex(light.tail)), (0.9, hex(light.body)), (1, "#FFFFFFFF")])
+            fade.map { ($0.at, hex($0.color.map { light[keyPath: $0] } ?? 0xFFFFFF)) })
     }.joined() + plain(placed(ShotMark.full.dot, place))
 }
 
@@ -101,4 +106,41 @@ let violet = gradient(all, "android:type=\"radial\" android:centerX=\"53\" andro
 let pink = gradient(all, "android:type=\"radial\" android:centerX=\"67\" android:centerY=\"41\" android:gradientRadius=\"24\"",
                     [(0, hex(0xD545F0, alpha: 0x66)), (1, hex(0xD545F0, alpha: 0))])
 try write("ic_shot_background", size: 108, viewport: 108, night + violet + pink)
-print("wrote ic_shot, ic_shot_lights, ic_launcher_foreground, ic_launcher_monochrome and ic_shot_background")
+
+// The store and the guides show the same icon as one flat picture.
+let side: CGFloat = 512
+let picture = CGContext(data: nil, width: Int(side), height: Int(side), bitsPerComponent: 8, bytesPerRow: 0,
+                        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+func shade(_ stops: [(CGFloat, CGColor)]) -> CGGradient {
+    CGGradient(colorsSpace: nil, colors: stops.map(\.1) as CFArray, locations: stops.map(\.0))!
+}
+picture.drawLinearGradient(shade([(0, ShotMark.color(0x4A22B8)), (1, ShotMark.color(0x0B0520))]),
+                           start: CGPoint(x: 0, y: side), end: CGPoint(x: side * 0.85, y: side * 0.05),
+                           options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+let wide = ShotMark.fit(ShotMark.full, into: CGRect(x: 79, y: 88, width: 348, height: 348), flipped: false)
+for (light, path) in zip(ShotMark.full.lights, ShotMark.full.paths) {
+    // Each light first falls on the night behind it, then shines itself.
+    picture.saveGState()
+    picture.setShadow(offset: .zero, blur: 58, color: ShotMark.color(light.tail, alpha: 0.95))
+    picture.addPath(placed(path, wide))
+    picture.setFillColor(ShotMark.color(light.tail))
+    picture.fillPath()
+    picture.restoreGState()
+}
+for (light, path) in zip(ShotMark.full.lights, ShotMark.full.paths) {
+    picture.saveGState()
+    picture.addPath(placed(path, wide))
+    picture.clip()
+    picture.drawLinearGradient(shade(fade.map { ($0.at, ShotMark.color($0.color.map { light[keyPath: $0] } ?? 0xFFFFFF)) }),
+                               start: reach(light).from.applying(wide), end: reach(light).to.applying(wide),
+                               options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+    picture.restoreGState()
+}
+picture.addPath(placed(ShotMark.full.dot, wide))
+picture.setFillColor(ShotMark.color(0xFFFFFF))
+picture.fillPath()
+let listing = URL(fileURLWithPath: CommandLine.arguments[2])
+let file = CGImageDestinationCreateWithURL(listing as CFURL, "public.png" as CFString, 1, nil)!
+CGImageDestinationAddImage(file, picture.makeImage()!, nil)
+guard CGImageDestinationFinalize(file) else { fatalError("Could not write \(listing.path)") }
+print("wrote ic_shot, ic_shot_lights, ic_launcher_foreground, ic_launcher_monochrome, ic_shot_background and the listing icon")

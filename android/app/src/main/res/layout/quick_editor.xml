@@ -3,6 +3,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#70060512"
+    android:theme="@style/ThemeOverlay.NostrShot.Night"
     android:importantForAccessibility="no">
     <FrameLayout
         android:id="@+id/quick_sheet"
