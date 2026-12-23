@@ -17,6 +17,10 @@
 - The widget starts as a bar that asks “What’s on your mind?”. It still resizes from a single icon to a card.
 - Messages say what happened and what you can do.
 
+### Fixed
+
+- Photos that blossom.nostr.build optimizes can be posted. This fix came with 1.4.2, which was only on GitHub.
+
 ### Security
 
 - Shot keeps private keys out of posts and drafts. It now also recognizes `ncryptsec1…` and your own key in hexadecimal, and takes the key out with one tap.
@@ -25,7 +29,7 @@
 - A copied key is hidden in the clipboard preview and removed after a minute, or when you return.
 - Publish and the pages that show a key ignore taps that come through another app’s window.
 
-Your key, draft, relays and settings stay when you update from 1.4.2.
+Your key, draft, relays and settings stay when you update from 1.4.1 or 1.4.2.
 
 ## [1.4.2] - 2026-12-20
 

@@ -78,7 +78,7 @@ It uses Liquid Glass on macOS 26 and later, and a translucent design on earlier 
 ## Android
 
 > [!NOTE]
-> The pictures and guides show **version 2.0**. Zapstore and GitHub Releases still offer **version 1.4** until 2.0 is published there. Your key, drafts and settings stay when you update.
+> The pictures and guides show **version 2.0**. If Zapstore or GitHub Releases still offer **1.4**, 2.0 follows soon. Your key, drafts and settings stay when you update.
 
 Put “What’s on your mind?” on your home screen and one tap has you writing. **Take photo** and **Record video** go there too: capture the moment, review the file size and destination, add a caption if you want one, then tap **Publish**.
 
