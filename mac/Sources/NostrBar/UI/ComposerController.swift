@@ -289,6 +289,8 @@ final class ComposerController: NSObject, ObservableObject {
                         return
                     }
                     send(post, approval: approval)
+                } catch KeyManager.KeyFailure.cannotOpen {
+                    await explainKey()
                 } catch { phase = .message("Not posted. Your draft is still here.") }
             }
             return
@@ -300,6 +302,7 @@ final class ComposerController: NSObject, ObservableObject {
                 let approval = try await approve()
                 defer { approval?.end() }
                 let event = try await services.keyManager.signNote(content: body, approval: approval)
+                if !services.keyOpens { await services.refreshProtection() }
                 guard text == original, author == event.pubkey, author == services.account.publicKey,
                       !services.replacingKey, services.relays == targets else {
                     phase = .message("Draft or settings changed. Review before publishing.")
@@ -316,10 +319,18 @@ final class ComposerController: NSObject, ObservableObject {
                 phase = .keyInText
             } catch KeyManager.KeyFailure.declined {
                 phase = .message("Not posted. Your draft is still here.")
+            } catch KeyManager.KeyFailure.cannotOpen {
+                await explainKey()
             } catch {
                 phase = .message("Couldn’t sign or save. Nothing was sent.")
             }
         }
+    }
+
+    /// The composer and Settings then say what happened to the key and how to get it back.
+    private func explainKey() async {
+        phase = .message("Your key didn’t open. Your draft is still here.")
+        await services.refreshProtection()
     }
 
     private func send(_ post: ImagePost, approval: Approval?) {

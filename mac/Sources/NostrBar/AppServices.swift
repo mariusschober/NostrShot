@@ -18,6 +18,8 @@ final class AppServices: ObservableObject {
     @Published var account: KeyManager.Account = .loading
     @Published private(set) var protection: KeyProtection?
     @Published private(set) var readableCopyRemains = false
+    /// False when this Mac can't open the key, for example after a move from another Mac.
+    @Published private(set) var keyOpens = true
     @Published var replacingKey = false
     @Published var relays: [URL]
     @Published var sending = Set<String>() { didSet { updateRelays() } }
@@ -68,6 +70,7 @@ final class AppServices: ObservableObject {
     func refreshProtection() async {
         protection = await keyManager.protection
         readableCopyRemains = await keyManager.readableCopyRemains
+        keyOpens = await keyManager.opensHere
     }
 
     func reconcile() {

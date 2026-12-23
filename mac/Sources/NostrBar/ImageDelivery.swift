@@ -44,6 +44,7 @@ extension AppServices {
                     uploadFailures[post.id] = "Connection failed"
                 } else {
                     uploadFailures[post.id] = (error as? LocalizedError)?.errorDescription ?? "Image post interrupted"
+                    await refreshProtection()
                 }
                 flight.stage = .failed(uploadFailures[post.id] ?? "Image post interrupted")
                 AppSound.play(.failure, enabled: preferences.playSound)

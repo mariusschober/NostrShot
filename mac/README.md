@@ -62,13 +62,15 @@ Whoever has your private key is you on Nostr. This is how Nostr Shot looks after
 
 Macs without a Secure Enclave keep the key in the login Keychain. Settings says so.
 
+**Moving to a new Mac?** A sealed key doesn’t move with Migration Assistant or Time Machine, and that is the point of sealing it. Nostr Shot tells you so. Choose **Replace…** and paste the key from your backup.
+
 If macOS denies access to the Keychain, your key stays where it is. Unlock the Keychain or allow access, then choose **Try Again** in Settings.
 
 ## Updating
 
 Quit the running copy, build, and replace the app in **Applications**. Your key, drafts, relays and shortcuts stay.
 
-**From 1.3.1 or earlier:** your key keeps working where it is, and Nostr Shot doesn’t move it without you. To seal it, make a backup, open **Settings → You** and choose **Seal…**. The old copy is deleted only after the sealed one has been opened and compared. Earlier versions can’t read a sealed key.
+**From 1.3.1 or earlier:** your key keeps working where it is, and Nostr Shot doesn’t move it without you. To seal it, make a backup, open **Settings → You** and choose **Seal…**. The old copy is deleted only after the sealed one has been opened and compared. Earlier versions can’t read a sealed key. If you go back to one and add a different key there, Nostr Shot 2 keeps both: it posts with the sealed key and never deletes the other as an “old copy”.
 
 **From NostrBar:** quit NostrBar first. Both names use the same bundle identifier, Keychain service, preferences and draft directory. If you launch at login, check the selected app in Login Items afterwards.
 

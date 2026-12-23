@@ -77,6 +77,7 @@ struct YouSettings: View {
         }
         .settingsPage()
         .disabled(working)
+        .task { await services.refreshProtection() }
         .sheet(item: $sheet) { item in
             switch item {
             case .setup(let mode): SetupView(mode: mode, services: services) { sheet = nil }
@@ -123,16 +124,19 @@ struct YouSettings: View {
         }
     }
 
+    private var sealed: Bool { services.protection?.isSealed == true }
+
     @ViewBuilder private var key: some View {
         Section("Private key") {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Image(systemName: services.protection?.isSealed == true ? "lock.fill" : "lock.open")
-                    .foregroundStyle(services.protection?.isSealed == true ? AnyShapeStyle(.green) : AnyShapeStyle(.orange))
+                Image(systemName: !services.keyOpens ? "exclamationmark.triangle.fill" : sealed ? "lock.fill" : "lock.open")
+                    .foregroundStyle(sealed && services.keyOpens ? .green : .orange)
                 VStack(alignment: .leading, spacing: 3) {
                     switch services.protection {
                     case .enclave, .enclaveAndPerson:
-                        Text("Sealed to this Mac")
-                        Text("The Secure Enclave guards it. A copied disk or backup can’t open it.").note()
+                        Text(services.keyOpens ? "Sealed to this Mac" : "This Mac can’t open your key")
+                        Text(services.keyOpens ? "The Secure Enclave guards it. A copied disk or backup can’t open it."
+                             : "It was sealed on another Mac, or before this one was erased. Choose Replace… and add it from your backup.").note()
                     default:
                         Text("In your Keychain, not sealed")
                         Text(services.keyManager.canSeal ? "Seal it, and a copied disk or backup can no longer open it."
@@ -144,7 +148,7 @@ struct YouSettings: View {
             }
             if services.readableCopyRemains {
                 HStack {
-                    Label("An older, unsealed copy is still in your Keychain.", systemImage: "exclamationmark.triangle")
+                    Label("An older, unsealed key is still in your Keychain.", systemImage: "exclamationmark.triangle")
                     Spacer()
                     Button("Delete Copy") { run { try await services.keyManager.removeReadableCopy() } }
                 }
@@ -155,7 +159,7 @@ struct YouSettings: View {
                 Text("Ask before every post")
                 Text("With Touch ID or your Mac password. Then no other program can post as you.").note()
             }
-            .disabled(services.protection?.isSealed != true || services.changingIdentityBlocked)
+            .disabled(!sealed || !services.keyOpens || services.changingIdentityBlocked)
         }
         Section {
             HStack {
@@ -183,12 +187,24 @@ struct YouSettings: View {
         Task {
             do { try await change() }
             catch KeyManager.KeyFailure.declined {}
-            catch KeyManager.KeyFailure.leftover {
-                problem = "Your key works, but macOS kept an older copy. Delete “\(AppConstants.keychainAccount)” in the Keychain Access app."
-            }
-            catch { problem = "That didn’t work. Your key is unchanged." }
+            catch { problem = (error as? KeyManager.KeyFailure)?.advice ?? "That didn’t work. Your key is unchanged." }
             await services.reloadAccount()
             working = false
+        }
+    }
+}
+
+private extension KeyManager.KeyFailure {
+    var advice: String {
+        switch self {
+        case .leftover(let account):
+            "macOS kept a copy of your key. Delete “\(account)” in the Keychain Access app."
+        case .otherIdentity(let npub):
+            "That key belongs to another identity, \(npub.prefix(12))…\(npub.suffix(6)). It was not deleted. To use it, remove your current key first."
+        case .cannotOpen:
+            "This Mac can’t open your key. Choose Replace… and add it from your backup."
+        case .declined, .unavailable, .verification:
+            "That didn’t work. Your key is unchanged."
         }
     }
 }

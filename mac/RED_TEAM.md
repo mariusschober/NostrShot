@@ -17,6 +17,14 @@ Reviewed in December 2026 on macOS 27.3.1, on an M1 Pro. All attacks used dispos
 | Low | Other accounts on the same Mac could read drafts, unsent notes and prepared images. | Readable by your account only. Older files are closed at launch. | `ComposerTests` |
 | Low | A faulty signature would have been sent. In theory it can reveal the key. | Every signature is verified before it leaves the signer. | `EventTests` for the verification, code review for its place in the signer. |
 
+### Found in the new code before the release
+
+| Risk | What could have happened | Now | Proof |
+|---|---|---|---|
+| Medium | A second identity could be deleted as an “older copy”: after sealing a key, going back to 1.3.1, adding a different key there and updating again. | The app reads an unsealed key and deletes it only if it is the one being sealed, replaced or removed. A key that macOS won’t show stays. | `KeyVaultTests` |
+| Medium | A damaged stored key could reach the Secure Enclave. CryptoKit then stops the whole app, at every attempt to post. | A digest of the Enclave’s handle is compared first. | `KeyVaultTests` changes every bit of a stored key, with a simulated Enclave. |
+| Low | On a new Mac, a sealed key failed without an explanation. | The composer and Settings say what happened and how to get back to posting. | `KeyVaultTests`, `ComposerTests` |
+
 ### What this does not protect against
 
 - Software that runs under your account can still watch your screen or keyboard, or replace the app itself. **Ask before every post** is the strongest setting, because the hardware then needs you for every use of the key. Read the prompt before you confirm.

@@ -12,14 +12,21 @@ actor KeyManager {
         case keychainFailure
     }
 
-    enum KeyFailure: Error, Equatable {
+    enum KeyFailure: LocalizedError, Equatable {
         /// The person declined Touch ID or the password prompt. Nothing changed.
         case declined
         case unavailable
         /// A stored key did not survive its own check. The earlier copy is untouched.
         case verification
-        /// The new copy works, but macOS kept an old readable one.
-        case leftover
+        /// macOS kept this Keychain item, or won't say whose key it is.
+        case leftover(String)
+        /// The unsealed item belongs to someone else, so it was not deleted.
+        case otherIdentity(npub: String)
+        /// The sealed key is damaged, comes from another Mac, or the Secure Enclave refused it.
+        case cannotOpen
+
+        /// For the receipt of an image post.
+        var errorDescription: String? { self == .cannotOpen ? "Your key didn’t open" : nil }
     }
 
     /// A fresh identity. It exists only here until the person has saved the key.
@@ -58,6 +65,10 @@ actor KeyManager {
         let hex: String
         let npub: String
         var protection: KeyProtection
+        /// False for a key that is damaged or was sealed on another Mac.
+        var opens = true
+        /// The Secure Enclave didn't open the key the last time, although it looks right.
+        var refused = false
     }
 
     private let keychain: any IdentityStore
@@ -75,7 +86,10 @@ actor KeyManager {
     /// Older Intel Macs have no Secure Enclave.
     nonisolated var canSeal: Bool { lock.isAvailable }
 
-    /// True when the key in use is sealed but an older readable copy is still here.
+    /// False when probably only a backup helps, because this Mac can't open the key.
+    var opensHere: Bool { owner.map { $0.opens && !$0.refused } ?? true }
+
+    /// True when the key in use is sealed but an older unsealed one is still here.
     var readableCopyRemains: Bool {
         owner?.protection.isSealed == true && (try? keychain.contains(AppConstants.keychainAccount)) != false
     }
@@ -101,10 +115,19 @@ actor KeyManager {
 
     private func storedOwner() throws -> Owner? {
         if let sealed = try sealedKey() {
-            guard let bytes = Data(hexString: sealed.author), bytes.count == 32 else { throw KeyFailure.verification }
-            return Owner(hex: sealed.author, npub: try Bech32.encode(hrp: "npub", data: Array(bytes)),
-                         protection: sealed.asksPerson ? .enclaveAndPerson : .enclave)
+            let opens = lock.recognizes(sealed)
+            // A key from another Mac must not hide one that works here.
+            if try opens || !keychain.contains(AppConstants.keychainAccount) {
+                guard let bytes = Data(hexString: sealed.author), bytes.count == 32 else { throw KeyFailure.verification }
+                return Owner(hex: sealed.author, npub: try Bech32.encode(hrp: "npub", data: Array(bytes)),
+                             protection: sealed.asksPerson ? .enclaveAndPerson : .enclave, opens: opens)
+            }
         }
+        return try unsealedOwner()
+    }
+
+    /// Whose key the unsealed item is. Reading it is the only way to know.
+    private func unsealedOwner() throws -> Owner? {
         guard let data = try keychain.get(AppConstants.keychainAccount) else { return nil }
         let identity = try Keys.identity(from: data)
         return Owner(hex: identity.publicKeyHex, npub: identity.npub, protection: .keychain)
@@ -150,9 +173,10 @@ actor KeyManager {
     @discardableResult
     func importKey(_ input: String) throws -> String {
         let identity = try validated(input)
+        let replaced = owner?.hex
         do {
             if lock.isAvailable, (try? store(identity, asksPerson: false, approval: nil)) != nil {
-                keychain.remove(AppConstants.keychainAccount)
+                try? removeUnsealed(of: [replaced, identity.publicKeyHex])
             } else {
                 try storeUnsealed(identity)
             }
@@ -182,7 +206,12 @@ actor KeyManager {
     }
 
     private func storeUnsealed(_ identity: NostrIdentity) throws {
+        // Both places change below, so first make sure that nobody else's key is in them.
         let previous = try keychain.get(AppConstants.keychainAccount)
+        _ = try keychain.get(AppConstants.sealedKeyAccount)
+        if let found = try? unsealedOwner(), ![owner?.hex, identity.publicKeyHex].contains(found.hex) {
+            throw KeyFailure.otherIdentity(npub: found.npub)
+        }
         do {
             try keychain.set(identity.privateKey, account: AppConstants.keychainAccount)
             guard try keychain.get(AppConstants.keychainAccount) == identity.privateKey else { throw KeyFailure.verification }
@@ -197,27 +226,50 @@ actor KeyManager {
 
     // MARK: - Protecting, backing up and removing
 
+    /// The key in use, if this Mac can open it. Checked before asking the person for anything.
+    private func usable() throws -> Owner {
+        guard let owner else { throw KeyFailure.unavailable }
+        guard owner.opens else { throw KeyFailure.cannotOpen }
+        return owner
+    }
+
     /// Moves a key from an earlier version into the Secure Enclave's care. The
-    /// readable copy goes only after the sealed one has been opened and compared.
+    /// unsealed copy goes only after the sealed one has been opened and compared.
     func sealStoredKey() throws {
         guard lock.isAvailable else { throw KeyFailure.unavailable }
         guard let owner, owner.protection == .keychain else { return }
         try open(owner, approval: nil).withData { data in
             try store(Keys.identity(from: data), asksPerson: false, approval: nil)
         }
-        try removeReadableCopy()
+        try removeUnsealed(of: [owner.hex])
     }
 
-    /// Deletes the unsealed key left by an earlier version. Only a sealed key makes this safe.
-    func removeReadableCopy() throws {
-        guard owner?.protection.isSealed == true else { throw KeyFailure.unavailable }
-        keychain.remove(AppConstants.keychainAccount)
-        guard try !keychain.contains(AppConstants.keychainAccount) else { throw KeyFailure.leftover }
+    /// Deletes the unsealed copy of the key in use, once the sealed one has been opened and compared.
+    func removeReadableCopy() async throws {
+        let owner = try usable()
+        guard owner.protection.isSealed else { throw KeyFailure.unavailable }
+        let approval = owner.protection.asksPerson ? try await permission("delete an older copy of your key") : nil
+        defer { approval?.end() }
+        guard try open(owner, approval: approval).withData({ Keys.derivePublicKeyHex(from: $0) }) == owner.hex
+        else { throw KeyFailure.verification }
+        try removeUnsealed(of: [owner.hex])
+    }
+
+    /// Deletes the unsealed item if it is one of these authors. Anyone else's key stays,
+    /// because it may be the only copy. So does a key that macOS won't let us read.
+    private func removeUnsealed(of authors: [String?]) throws {
+        let account = AppConstants.keychainAccount
+        guard try keychain.contains(account) else { return }
+        guard let found = try? unsealedOwner() else { throw KeyFailure.leftover(account) }
+        guard authors.contains(found.hex) else { throw KeyFailure.otherIdentity(npub: found.npub) }
+        keychain.remove(account)
+        guard try !keychain.contains(account) else { throw KeyFailure.leftover(account) }
     }
 
     /// Turns the Touch ID question before each post on or off. Both ways need the person.
     func setAsksPerson(_ asks: Bool) async throws {
-        guard let owner, owner.protection.isSealed else { throw KeyFailure.unavailable }
+        let owner = try usable()
+        guard owner.protection.isSealed else { throw KeyFailure.unavailable }
         guard owner.protection.asksPerson != asks else { return }
         let approval = try await permission(asks ? "ask before every post" : "stop asking before every post")
         defer { approval.end() }
@@ -228,19 +280,22 @@ actor KeyManager {
 
     /// Returns the `nsec1…` backup after the person confirms. Never logged or stored.
     func backup() async throws -> String {
-        guard let owner else { throw KeyFailure.unavailable }
+        let owner = try usable()
         let approval = try await permission("show your private key")
         defer { approval.end() }
         return try open(owner, approval: approval).withData { try Keys.nsec(from: $0) }
     }
 
-    /// Deletes every copy this app holds, then checks that they are gone.
+    /// Deletes every copy of the key in use, then checks that they are gone. An unsealed
+    /// key of someone else stays and is the one in use from now on.
     func removeKey() throws {
+        guard let removed = owner else { throw KeyFailure.unavailable }
         keychain.remove(AppConstants.sealedKeyAccount)
-        keychain.remove(AppConstants.keychainAccount)
         owner = nil
-        guard try !keychain.contains(AppConstants.sealedKeyAccount),
-              try !keychain.contains(AppConstants.keychainAccount) else { throw KeyFailure.leftover }
+        guard try !keychain.contains(AppConstants.sealedKeyAccount) else {
+            throw KeyFailure.leftover(AppConstants.sealedKeyAccount)
+        }
+        do { try removeUnsealed(of: [removed.hex]) } catch KeyFailure.otherIdentity {}
     }
 
     /// Asks before replacing or removing a key that is set to ask. Other keys pass.
@@ -259,6 +314,7 @@ actor KeyManager {
     func approvePost() async throws -> Approval? {
         if owner == nil { loadStoredIdentity() }
         guard owner?.protection.asksPerson == true else { return nil }
+        _ = try usable()
         return try await permission("post as you")
     }
 
@@ -308,7 +364,17 @@ actor KeyManager {
     private func open(_ owner: Owner, approval: Approval?) throws -> SecretBytes {
         if owner.protection.isSealed {
             guard let sealed = try sealedKey(), sealed.author == owner.hex else { throw EventError.authorChanged }
-            return try lock.open(sealed, approval: approval)
+            // Without an approval, macOS would ask on its own, out of nowhere.
+            guard !sealed.asksPerson || approval != nil else { throw KeyFailure.declined }
+            do {
+                let key = try lock.open(sealed, approval: approval)
+                self.owner?.refused = false
+                return key
+            } catch {
+                // An approval can run out during a long upload. That says nothing about the key.
+                self.owner?.refused = !sealed.asksPerson
+                throw KeyFailure.cannotOpen
+            }
         }
         guard var data = try keychain.get(AppConstants.keychainAccount) else { throw KeyFailure.unavailable }
         defer { data.resetBytes(in: data.startIndex..<data.endIndex) }

@@ -59,10 +59,14 @@ Sources/NostrBar/
 ### Sealing with the Secure Enclave
 Nostr uses secp256k1, and the Secure Enclave only knows P-256. It can’t hold a Nostr key, but it can hold the key to a box around it. `EnclaveLock` creates a P-256 key that never leaves the Enclave and encrypts the Nostr key to it (HPKE with AES-256-GCM). The box authenticates the public key and the protection level, so neither can be swapped. The Keychain stores the box.
 
+Next to the box is a stamp, a digest of the Enclave’s handle and this Mac’s hardware number. It is compared before the handle goes anywhere, because CryptoKit stops the whole app when it gets a damaged one. A key that was damaged or sealed on another Mac therefore ends in a sentence in Settings and not in a crash. `EnclaveLock` has one door to the Enclave, and `damageNeverReachesTheSecureEnclave` changes every bit of a stored key to see that only the complete original gets there. Test this only with the simulated Enclave.
+
 With **Ask before every post**, the Enclave key itself requires the person (`.userPresence`). One `Approval` covers a post and its uploads, then becomes invalid. It is a rule of the hardware, not an `if` in the app.
 
 ### Nothing moves without proof
-`KeyManager.store` writes a sealed copy, reads it back, opens it and compares the public key. Only then does anything rely on it. On any failure the previous value returns. A key from 1.3.1 or earlier stays where it is until the person chooses to seal it, because a sealed key no longer moves to a new Mac with Time Machine. A damaged sealed copy never hides an older key that still works.
+`KeyManager.store` writes a sealed copy, reads it back, opens it and compares the public key. Only then does anything rely on it. On any failure the previous value returns. A key from 1.3.1 or earlier stays where it is until the person chooses to seal it, because a sealed key no longer moves to a new Mac with Time Machine. A sealed copy that is damaged or comes from another Mac never hides an older key that still works.
+
+The app deletes an unsealed key only after it has read it and seen that it is the one being sealed, replaced or removed. Another identity, or a key that macOS won’t show, stays where it is.
 
 ### Two guards against a published key
 The composer looks for `nsec1…`, `ncryptsec1…` and the account’s own key in hexadecimal while you type. The signer looks again before anything is signed. Other 64-digit strings are ordinary event ids and pass.

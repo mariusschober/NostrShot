@@ -184,6 +184,25 @@ struct ComposerTests {
         await finish(services)
     }
 
+    @Test func aKeyThatDoesNotOpenIsExplainedAndTheDraftStays() async throws {
+        let services = try await makeServices()
+        let composer = ComposerController(services: services)
+        lock.set(refuses: true)
+        composer.text = "From a new Mac"
+        composer.publish()
+        try await waitFor { !services.keyOpens && !services.signing }
+        #expect(composer.phase == .message("Your key didn’t open. Your draft is still here."))
+        #expect(composer.text == "From a new Mac")
+        #expect(posts.withLock { $0.isEmpty })
+
+        lock.set()
+        composer.publish()
+        try await waitFor { services.lastPublishedEvent != nil }
+        #expect(services.keyOpens)
+        #expect(posts.withLock { $0.count } == 1)
+        await finish(services)
+    }
+
     @Test func onlyThisAccountCanReadDraftsAndImages() async throws {
         let services = try await makeServices()
         let composer = ComposerController(services: services)

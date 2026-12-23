@@ -107,6 +107,9 @@ struct ComposerView: View {
             if services.account != .loading {
                 Button("Set Up…") { services.openSettings?(.you) }
             }
+        } else if !services.keyOpens {
+            Text("This Mac can’t open your key.").foregroundStyle(.soft)
+            Button("Settings…") { services.openSettings?(.you) }
         } else if services.relays.isEmpty {
             Text("Add a relay to publish.").foregroundStyle(.soft)
             Button("Relays…") { services.openSettings?(.relays) }
