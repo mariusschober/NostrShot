@@ -233,13 +233,19 @@ actor KeyManager {
         return owner
     }
 
-    /// Moves a key from an earlier version into the Secure Enclave's care. The
+    /// Moves a key from an earlier version into the Secure Enclave's care. If it is to ask before
+    /// every post, the person confirms first, so that declining leaves everything as it was. The
     /// unsealed copy goes only after the sealed one has been opened and compared.
-    func sealStoredKey() throws {
+    func sealStoredKey(asksPerson: Bool = false) async throws {
         guard lock.isAvailable else { throw KeyFailure.unavailable }
         guard let owner, owner.protection == .keychain else { return }
+        let approval = asksPerson ? try await permission("seal your key and ask before every post") : nil
+        defer { approval?.end() }
         try open(owner, approval: nil).withData { data in
-            try store(Keys.identity(from: data), asksPerson: false, approval: nil)
+            let identity = try Keys.identity(from: data)
+            // Another key can take this one's place while the question is open.
+            guard self.owner?.protection == .keychain, identity.publicKeyHex == owner.hex else { throw KeyFailure.verification }
+            try store(identity, asksPerson: asksPerson, approval: approval)
         }
         try removeUnsealed(of: [owner.hex])
     }

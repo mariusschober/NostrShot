@@ -5,10 +5,10 @@ import SwiftUI
 /// Everything the packaged checks need instead of the owner's key, notes and relays.
 enum Simulation {
     @MainActor
-    static func services() -> AppServices {
+    static func services(keychain: PassingKeychain = PassingKeychain()) -> AppServices {
         var preferences = Preferences(defaults: PassingDefaults())
         preferences.playSound = false
-        return AppServices(preferences: preferences, keyManager: KeyManager(keychain: PassingKeychain()),
+        return AppServices(preferences: preferences, keyManager: KeyManager(keychain: keychain),
                            relayPool: RelayPool(resting: true, makeTransport: SimulatedRelay.make), file: nil)
     }
 }
@@ -172,7 +172,10 @@ extension AppDelegate {
             await pause(600)
             if wants("composer") { await composerGallery(mode, lens, on: screen) }
             if wants("receipt") { await receiptGallery(mode, lens, on: screen) }
-            if wants("settings") { await settingsGallery(mode, lens, place: centred) }
+            if wants("settings") {
+                await settingsGallery(mode, lens, place: centred)
+                await updatedGallery(mode, lens, place: centred)
+            }
             if wants("shot") { await shotGallery(mode, lens, area, on: screen) }
             if wants("guide") { await guideGallery(mode, lens, on: screen) }
         }
@@ -282,6 +285,29 @@ extension AppDelegate {
             photograph(window, lens, "settings-\(mode)-\(tab)")
         }
         window.close()
+    }
+
+    /// Settings after an update from 1.3.1, when the key isn’t sealed yet, and what its switch asks.
+    private func updatedGallery(_ mode: String, _ lens: NSWindow, place: (NSWindow) -> Void) async {
+        let keychain = PassingKeychain()
+        try? keychain.set(Data((0..<32).map { _ in UInt8.random(in: 1...250) }), account: AppConstants.keychainAccount)
+        let services = Simulation.services(keychain: keychain)
+        await services.reloadAccount()
+        let settings = SettingsWindowController(services: services)
+        let window = settings.window
+        window.level = Studio.level(2)
+        window.orderFrontRegardless()
+        await pause(500)
+        place(window)
+        await pause(500)
+        photograph(window, lens, "settings-\(mode)-you-unsealed")
+        func control(in view: NSView) -> NSSwitch? { view as? NSSwitch ?? view.subviews.lazy.compactMap(control).first }
+        window.contentView.flatMap(control)?.performClick(nil)
+        await pause(900)
+        photograph(window, lens, "settings-\(mode)-you-question")
+        if let question = window.attachedSheet { window.endSheet(question, returnCode: .cancel) } else { print("The switch asked nothing") }
+        await pause(400)
+        settings.window.close()
     }
 
     private func welcomeGallery(_ lens: NSWindow, place: (NSWindow) -> Void) async {

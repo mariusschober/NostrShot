@@ -2,7 +2,7 @@
 
 [**Install from source**](#install-from-source) · [First use](#first-use) · [Your key](#your-key) · [Updating](#updating) · [Project home](../README.md)
 
-**Version 2.0.0** seals your private key to this Mac, can create a new identity for you, and shows every relay as a light. The composer, receipt and settings use Liquid Glass on macOS 26 and later.
+**Version 2** seals your private key to this Mac, can create a new identity for you, and shows every relay as a light. The composer, receipt and settings use Liquid Glass on macOS 26 and later.
 
 Press **⌃⌥N**, type a note and press **⌘Return**. Your post leaves the composer as a bundle of lights, lands in the menu bar, and a small receipt shows which relays have it. The app you were working in stays active the whole time and gets the keyboard back. There’s no feed and no Dock icon.
 
@@ -74,7 +74,7 @@ Whoever has your private key is you on Nostr. This is how Nostr Shot looks after
 
 **Settings → You** has the rest:
 
-- **Ask before every post** adds Touch ID or your Mac password. One confirmation covers a post and its images. Sealing protects a stolen disk or backup. This switch also protects you from other software on your Mac, because the key then can’t be used without you.
+- **Ask before every post** adds Touch ID or your Mac password. It needs a sealed key and offers to seal yours if it isn’t. One confirmation covers a post and its images. Sealing protects a stolen disk or backup. This switch also protects you from other software on your Mac, because the key then can’t be used without you.
 - **Back Up Key…** shows the key after you confirm that it’s you. A copied key stays off your other devices and leaves the clipboard after a minute.
 - **Replace…** and **Remove…** change the author of future posts. Notes you already published stay on the relays.
 
@@ -88,7 +88,7 @@ If macOS denies access to the Keychain, your key stays where it is. Unlock the K
 
 Quit the running copy, build, and replace the app in **Applications**. Your key, drafts, relays and shortcuts stay.
 
-**From 1.3.1 or earlier:** your key keeps working where it is, and Nostr Shot doesn’t move it without you. To seal it, make a backup, open **Settings → You** and choose **Seal…**. The old copy is deleted only after the sealed one has been opened and compared. Earlier versions can’t read a sealed key. If you go back to one and add a different key there, Nostr Shot 2 keeps both: it posts with the sealed key and never deletes the other as an “old copy”.
+**From 1.3.1 or earlier:** your key keeps working where it is, and Nostr Shot doesn’t move it without you. To seal it, make a backup, open **Settings → You** and choose **Seal…** or turn on **Ask before every post**. The old copy is deleted only after the sealed one has been opened and compared. Earlier versions can’t read a sealed key. If you go back to one and add a different key there, Nostr Shot 2 keeps both: it posts with the sealed key and never deletes the other as an “old copy”.
 
 **From NostrBar:** quit NostrBar first. Both names use the same bundle identifier, Keychain service, preferences and draft directory. If you launch at login, check the selected app in Login Items afterwards.
 

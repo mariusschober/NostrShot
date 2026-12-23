@@ -53,6 +53,7 @@ final class TestLock: KeyLock {
     private struct Behaviour {
         var available = true, corrupts = false, declines = false, refuses = false
         var questions: [String] = []
+        var meanwhile: (@Sendable () async -> Void)?
     }
     private let behaviour = OSAllocatedUnfairLock(initialState: Behaviour())
     /// Each number is another Mac.
@@ -65,6 +66,8 @@ final class TestLock: KeyLock {
     func set(available: Bool = true, corrupts: Bool = false, declines: Bool = false, refuses: Bool = false) {
         behaviour.withLock { $0.available = available; $0.corrupts = corrupts; $0.declines = declines; $0.refuses = refuses }
     }
+    /// Happens while the next question is on screen.
+    func meanwhile(_ action: @escaping @Sendable () async -> Void) { behaviour.withLock { $0.meanwhile = action } }
 
     func recognizes(_ sealed: SealedKey) -> Bool { sealed.stamp == Data([mac]) }
 
@@ -81,7 +84,12 @@ final class TestLock: KeyLock {
     }
 
     func approve(_ reason: String) async throws -> Approval {
-        let declines = behaviour.withLock { $0.questions.append(reason); return $0.declines }
+        let (declines, meanwhile) = behaviour.withLock {
+            $0.questions.append(reason)
+            defer { $0.meanwhile = nil }
+            return ($0.declines, $0.meanwhile)
+        }
+        await meanwhile?()
         if declines { throw Refused() }
         return Approval(LAContext())
     }
@@ -419,6 +427,47 @@ struct KeyVaultTests {
                                                        approval: approval).kind == 24_242)
         #expect(lock.questions.count == 2)
         approval.end()
+    }
+
+    @Test func anUnsealedKeyIsSealedAndAsksInOneStep() async throws {
+        let keychain = MemoryKeychain([raw: key])
+        let lock = TestLock()
+        let manager = KeyManager(keychain: keychain, lock: lock)
+        await manager.loadStoredIdentity()
+
+        lock.set(declines: true)
+        await #expect(throws: KeyManager.KeyFailure.declined) { try await manager.sealStoredKey(asksPerson: true) }
+        lock.set(corrupts: true)
+        await #expect(throws: KeyManager.KeyFailure.verification) { try await manager.sealStoredKey(asksPerson: true) }
+        #expect(keychain.items == [raw: key])
+        #expect(await manager.protection == .keychain)
+
+        lock.set()
+        try await manager.sealStoredKey(asksPerson: true)
+        #expect(Set(keychain.items.keys) == [sealed])
+        #expect(await manager.protection == .enclaveAndPerson)
+        #expect(lock.questions.count == 3)
+        await #expect(throws: KeyManager.KeyFailure.declined) { try await manager.signNote(content: "no approval") }
+        let approval = try #require(try await manager.approvePost())
+        #expect(try await manager.signNote(content: "approved", approval: approval).pubkey == author)
+        approval.end()
+    }
+
+    @Test func aKeyThatChangesDuringTheQuestionIsLeftAlone() async throws {
+        let successor = Keys.derivePublicKeyHex(from: Data(hexString: other)!)
+        for startsSealed in [false, true] {
+            let keychain = MemoryKeychain(startsSealed ? [:] : [raw: key])
+            let lock = TestLock()
+            let manager = KeyManager(keychain: keychain, lock: lock)
+            if startsSealed { try await manager.importKey(hexEncode(key)) } else { await manager.loadStoredIdentity() }
+            lock.meanwhile { [other] in _ = try? await manager.importKey(other) }
+            await #expect(throws: (any Error).self) {
+                if startsSealed { try await manager.setAsksPerson(true) } else { try await manager.sealStoredKey(asksPerson: true) }
+            }
+            #expect(await manager.protection == .enclave)
+            #expect(try await manager.signNote(content: "the new one").pubkey == successor)
+            #expect(Set(keychain.items.keys) == [sealed])
+        }
     }
 
     @Test func decliningChangesNothing() async throws {

@@ -7,7 +7,7 @@ enum AppConstants {
     static let productName = "Nostr Shot"
     static let bundleIdentifier = "com.nostrbar.app"
     static let loggingSubsystem = "app.nostrbar"
-    static let version = "2.0.0"
+    static let version = "2.0.1"
     static let sourceCode = URL(string: "https://github.com/mariusschober/NostrShot")!
 
     /// Keychain service name for the private key item.
